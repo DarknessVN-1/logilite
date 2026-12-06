@@ -1,12 +1,13 @@
+use crate::config::Language;
 use crate::win32::{
     self, CancelIo, CloseHandle, CreateEventW, CreateFileW, GetLastError, GetOverlappedResult,
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
-    HidP_GetCaps, ReadFile, ResetEvent, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces,
-    SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW, WaitForMultipleObjects,
-    WaitForSingleObject, WriteFile, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, ERROR_IO_PENDING,
-    FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ, GENERIC_WRITE, GUID,
-    HANDLE, HIDD_ATTRIBUTES, HIDP_CAPS, INVALID_HANDLE_VALUE, OPEN_EXISTING, OVERLAPPED,
-    PHIDP_PREPARSED_DATA, SP_DEVICE_INTERFACE_DATA, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    HidD_SetNumInputBuffers, HidP_GetCaps, ReadFile, ResetEvent, SetupDiDestroyDeviceInfoList,
+    SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    WaitForMultipleObjects, WaitForSingleObject, WriteFile, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
+    ERROR_IO_PENDING, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ,
+    GENERIC_WRITE, GUID, HANDLE, HIDD_ATTRIBUTES, HIDP_CAPS, INVALID_HANDLE_VALUE, OPEN_EXISTING,
+    OVERLAPPED, PHIDP_PREPARSED_DATA, SP_DEVICE_INTERFACE_DATA, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use std::ffi::c_void;
 use std::fmt;
@@ -15,14 +16,18 @@ use std::time::{Duration, Instant};
 pub const LOGITECH_VID: u16 = 0x046D;
 
 pub const KNOWN_RECEIVER_PIDS: &[u16] = &[
+    0xC550, // Lightspeed / newer receiver
+    0xC54E, // Lightspeed receiver
     0xC54D, // Lightspeed 8K/4K Receiver (GPX Superlight 2 / DEX / G309)
-    0xC547, // Lightspeed Receiver (GPX Superlight 1 / G502 X)
+    0xC54B, // Lightspeed receiver
     0xC548, // Logi Bolt
-    0xC539, // Lightspeed Receiver (G Pro Wireless / G903)
+    0xC547, // Lightspeed Receiver (GPX Superlight 1 / G502 X)
+    0xC545, // Lightspeed receiver
+    0xC541, // Lightspeed receiver
     0xC53F, // Lightspeed Receiver (G304 / G305)
     0xC53A, // Powerplay
-    0xC537,
-    0xC52B, // Unifying
+    0xC539, // Lightspeed Receiver (G Pro Wireless / G903)
+    0xC537, 0xC52B, // Unifying
 ];
 
 #[derive(Debug, Clone)]
@@ -34,29 +39,51 @@ pub enum HidppError {
     ProtocolError(u8),
 }
 
-impl fmt::Display for HidppError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            HidppError::NoDeviceFound => write!(f, "Không tìm thấy chuột hoặc đầu thu Logitech (VID 046D)"),
-            HidppError::IoError(s) => write!(f, "Lỗi giao tiếp HID: {}", s),
-            HidppError::Timeout => write!(f, "Hết thời gian chờ phản hồi từ chuột"),
-            HidppError::DeviceSleeping => write!(f, "Chuột đang ở chế độ ngủ hoặc tắt nguồn"),
-            HidppError::ProtocolError(code) => {
+impl HidppError {
+    pub fn message(&self, lang: Language) -> String {
+        match (self, lang) {
+            (HidppError::NoDeviceFound, Language::Vi) => {
+                "Không tìm thấy chuột hoặc đầu thu Logitech (VID 046D)".into()
+            }
+            (HidppError::NoDeviceFound, Language::En) => {
+                "No Logitech mouse or receiver found (VID 046D)".into()
+            }
+            (HidppError::IoError(s), Language::Vi) => format!("Lỗi giao tiếp HID: {}", s),
+            (HidppError::IoError(s), Language::En) => format!("HID I/O error: {}", s),
+            (HidppError::Timeout, Language::Vi) => "Hết thời gian chờ phản hồi từ chuột".into(),
+            (HidppError::Timeout, Language::En) => "Timed out waiting for mouse response".into(),
+            (HidppError::DeviceSleeping, Language::Vi) => {
+                "Chuột đang ở chế độ ngủ hoặc tắt nguồn".into()
+            }
+            (HidppError::DeviceSleeping, Language::En) => "Mouse is asleep or powered off".into(),
+            (HidppError::ProtocolError(code), _) => {
                 let desc = match code {
                     0x01 => "Unknown",
                     0x02 => "InvalidArgument",
                     0x03 => "OutOfRange",
                     0x04 => "HardwareError",
-                    0x05 => "LogitechInternal (Onboard Mode đang khóa ghi trực tiếp)",
+                    0x05 => match lang {
+                        Language::Vi => "LogitechInternal (Onboard Mode đang khóa ghi trực tiếp)",
+                        Language::En => "LogitechInternal (Locked by Onboard Mode)",
+                    },
                     0x06 => "InvalidFeatureIndex",
                     0x07 => "InvalidFunctionId",
                     0x08 => "Busy / DeviceOffline",
                     0x09 => "Unsupported",
                     _ => "Other",
                 };
-                write!(f, "Lỗi HID++ 2.0 (0x{:02X}: {})", code, desc)
+                match lang {
+                    Language::Vi => format!("Lỗi HID++ 2.0 (0x{:02X}: {})", code, desc),
+                    Language::En => format!("HID++ 2.0 error (0x{:02X}: {})", code, desc),
+                }
             }
         }
+    }
+}
+
+impl fmt::Display for HidppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message(Language::Vi))
     }
 }
 
@@ -104,6 +131,7 @@ pub struct HidTransport {
     pub pid: u16,
     pub is_receiver: bool,
     next_sw_id: u8,
+    last_io: Option<Instant>,
 }
 
 unsafe impl Send for HidTransport {}
@@ -181,7 +209,11 @@ impl HidTransport {
             }
             let mut buf = vec![0u8; req_size as usize];
             // On 64-bit Windows, SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize == 8
-            let cb_detail: u32 = if std::mem::size_of::<usize>() == 8 { 8 } else { 6 };
+            let cb_detail: u32 = if std::mem::size_of::<usize>() == 8 {
+                8
+            } else {
+                6
+            };
             buf[0..4].copy_from_slice(&cb_detail.to_le_bytes());
 
             let detail_ok = unsafe {
@@ -256,7 +288,8 @@ impl HidTransport {
                 && caps.output_report_byte_length == 20
                 && caps.input_report_byte_length == 20
             {
-                let is_receiver = KNOWN_RECEIVER_PIDS.contains(&attrs.product_id);
+                let is_receiver = KNOWN_RECEIVER_PIDS.contains(&attrs.product_id)
+                    || (attrs.product_id & 0xFF00) == 0xC500;
                 results.push(HidCandidate {
                     path,
                     vid: attrs.vendor_id,
@@ -295,14 +328,17 @@ impl HidTransport {
         if h.is_null() || h == INVALID_HANDLE_VALUE {
             let err = unsafe { GetLastError() };
             return Err(HidppError::IoError(format!(
-                "CreateFileW thất bại (code {}) cho {}",
+                "CreateFileW failed (code {}) for {}",
                 err, cand.path
             )));
+        }
+        unsafe {
+            HidD_SetNumInputBuffers(h, 128);
         }
         let read_event = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
         if read_event.is_null() {
             unsafe { CloseHandle(h) };
-            return Err(HidppError::IoError("CreateEventW (read) thất bại".into()));
+            return Err(HidppError::IoError("CreateEventW (read) failed".into()));
         }
         let write_event = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
         if write_event.is_null() {
@@ -310,7 +346,7 @@ impl HidTransport {
                 CloseHandle(read_event);
                 CloseHandle(h);
             }
-            return Err(HidppError::IoError("CreateEventW (write) thất bại".into()));
+            return Err(HidppError::IoError("CreateEventW (write) failed".into()));
         }
         Ok(Self {
             handle: h,
@@ -321,6 +357,7 @@ impl HidTransport {
             pid: cand.pid,
             is_receiver: cand.is_receiver,
             next_sw_id: 0x08,
+            last_io: None,
         })
     }
 
@@ -372,7 +409,11 @@ impl HidTransport {
             )
         };
         if ok != 0 {
-            return WaitOutcome::Report(buf);
+            return if read_n >= 4 {
+                WaitOutcome::Report(buf)
+            } else {
+                WaitOutcome::Timeout
+            };
         }
         let err = unsafe { GetLastError() };
         if err != ERROR_IO_PENDING {
@@ -387,7 +428,11 @@ impl HidTransport {
                 let err2 = unsafe { GetLastError() };
                 return WaitOutcome::IoError(format!("Read Overlapped error {}", err2));
             }
-            return WaitOutcome::Report(buf);
+            return if read_n >= 4 {
+                WaitOutcome::Report(buf)
+            } else {
+                WaitOutcome::Timeout
+            };
         }
 
         // Cancel pending read and MUST wait for overlapped completion before `ov`/`buf` drop.
@@ -433,11 +478,19 @@ impl HidTransport {
         timeout_ms: u64,
         unsolicited: &mut Vec<[u8; 20]>,
     ) -> Result<[u8; 20], HidppError> {
-        // Drain any stale queued reports first so we never read old replies or fill the ring buffer
-        let drained = self.drain_pending_reports(32);
-        for pkt in drained {
-            if (pkt[3] & 0x0F) == 0 || pkt[2] == 0x40 || pkt[2] == 0x41 {
-                unsolicited.push(pkt);
+        // Drain stale queued reports after idle periods so consecutive sector/feature transfers
+        // avoid unnecessary ReadFile + CancelIo kernel round-trips.
+        if self
+            .last_io
+            .is_none_or(|t| t.elapsed() > Duration::from_millis(250))
+        {
+            let drained = self.drain_pending_reports(32);
+            for pkt in drained {
+                if matches!(pkt[0], 0x10 | 0x11)
+                    && ((pkt[3] & 0x0F) == 0 || pkt[2] == 0x40 || pkt[2] == 0x41)
+                {
+                    unsolicited.push(pkt);
+                }
             }
         }
 
@@ -451,17 +504,25 @@ impl HidTransport {
         pkt[4..4 + copy_len].copy_from_slice(&params[..copy_len]);
 
         self.write_overlapped(&pkt, 500)?;
+        self.last_io = Some(Instant::now());
 
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-        while Instant::now() < deadline {
+        loop {
             let rem_ms = deadline
                 .saturating_duration_since(Instant::now())
                 .as_millis() as u32;
-            let slice_ms = rem_ms.clamp(20, 250);
+            if rem_ms == 0 {
+                break;
+            }
+            let slice_ms = rem_ms.clamp(1, 250);
             match self.read_overlapped(slice_ms) {
                 Ok(rbuf) => {
-                    let dev_matches = rbuf[1] == dev_idx
-                        || (!self.is_receiver && rbuf[1] == (dev_idx ^ 0xFF));
+                    self.last_io = Some(Instant::now());
+                    if !matches!(rbuf[0], 0x10 | 0x11) {
+                        continue;
+                    }
+                    let dev_matches =
+                        rbuf[1] == dev_idx || (!self.is_receiver && rbuf[1] == (dev_idx ^ 0xFF));
                     if !dev_matches {
                         continue;
                     }
@@ -478,10 +539,13 @@ impl HidTransport {
                         return Err(HidppError::ProtocolError(code));
                     }
                     // HID++ 1.0 Receiver Error (often returned when wireless device is asleep/off)
-                    if rbuf[2] == 0x8F
-                        && (rbuf[3] == feat_idx || matches!(rbuf[5], 0x08 | 0x09))
-                    {
-                        return Err(HidppError::DeviceSleeping);
+                    if rbuf[2] == 0x8F {
+                        if matches!(rbuf[5], 0x08 | 0x09 | 0x0B) {
+                            return Err(HidppError::DeviceSleeping);
+                        }
+                        if rbuf[3] == feat_idx && rbuf[4] == pkt[3] {
+                            return Err(HidppError::ProtocolError(rbuf[5]));
+                        }
                     }
                     // Normal HID++ 2.0 response matching feature index, function ID, and software ID
                     if rbuf[2] == feat_idx
@@ -540,7 +604,10 @@ impl HidTransport {
             let res = unsafe { GetOverlappedResult(self.handle, &mut ov, &mut written, 1) };
             if res == 0 {
                 let err2 = unsafe { GetLastError() };
-                return Err(HidppError::IoError(format!("Write Overlapped error {}", err2)));
+                return Err(HidppError::IoError(format!(
+                    "Write Overlapped error {}",
+                    err2
+                )));
             }
         }
         Ok(())
@@ -588,8 +655,14 @@ impl HidTransport {
             let res = unsafe { GetOverlappedResult(self.handle, &mut ov, &mut read_n, 1) };
             if res == 0 {
                 let err2 = unsafe { GetLastError() };
-                return Err(HidppError::IoError(format!("Read Overlapped error {}", err2)));
+                return Err(HidppError::IoError(format!(
+                    "Read Overlapped error {}",
+                    err2
+                )));
             }
+        }
+        if read_n < 4 {
+            return Err(HidppError::Timeout);
         }
         Ok(buf)
     }

@@ -1,6 +1,8 @@
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 
+use crate::config::Language;
 use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
 
 pub type BOOL = i32;
 pub type DWORD = u32;
@@ -35,10 +37,12 @@ pub const FILE_SHARE_WRITE: DWORD = 0x0000_0002;
 pub const OPEN_EXISTING: DWORD = 3;
 pub const FILE_FLAG_OVERLAPPED: DWORD = 0x4000_0000;
 
+pub const ERROR_FILE_EXISTS: DWORD = 80;
 pub const ERROR_IO_PENDING: DWORD = 997;
 pub const ERROR_ALREADY_EXISTS: DWORD = 183;
 pub const MOVEFILE_REPLACE_EXISTING: DWORD = 0x0000_0001;
 pub const MOVEFILE_WRITE_THROUGH: DWORD = 0x0000_0008;
+pub const REG_OPTION_NON_VOLATILE: DWORD = 0;
 pub const WAIT_OBJECT_0: DWORD = 0;
 pub const WAIT_TIMEOUT: DWORD = 258;
 
@@ -251,10 +255,9 @@ extern "system" {
         preparsed_data: *mut PHIDP_PREPARSED_DATA,
     ) -> u8;
     pub fn HidD_FreePreparsedData(preparsed_data: PHIDP_PREPARSED_DATA) -> u8;
-    pub fn HidP_GetCaps(
-        preparsed_data: PHIDP_PREPARSED_DATA,
-        capabilities: *mut HIDP_CAPS,
-    ) -> LONG;
+    pub fn HidP_GetCaps(preparsed_data: PHIDP_PREPARSED_DATA, capabilities: *mut HIDP_CAPS)
+        -> LONG;
+    pub fn HidD_SetNumInputBuffers(hid_device_object: HANDLE, number_buffers: DWORD) -> u8;
 }
 
 #[link(name = "setupapi")]
@@ -448,6 +451,17 @@ extern "system" {
 
 #[link(name = "advapi32")]
 extern "system" {
+    pub fn RegCreateKeyExW(
+        h_key: HKEY,
+        lp_sub_key: *const u16,
+        reserved: DWORD,
+        lp_class: *mut u16,
+        dw_options: DWORD,
+        sam_desired: DWORD,
+        lp_security_attributes: *mut c_void,
+        phk_result: *mut HKEY,
+        lpdw_disposition: *mut DWORD,
+    ) -> LONG;
     pub fn RegOpenKeyExW(
         h_key: HKEY,
         lp_sub_key: *const u16,
@@ -479,9 +493,17 @@ pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn path_to_wide_null(path: &std::path::Path) -> Vec<u16> {
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
 pub fn current_exe_path() -> Option<String> {
     let mut buf = vec![0u16; 1024];
-    let len = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
+    let len =
+        unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
     if len == 0 || len as usize >= buf.len() {
         return None;
     }
@@ -507,9 +529,8 @@ pub fn is_autostart_enabled() -> bool {
     let subkey = to_wide_null(RUN_SUBKEY);
     let val_name = to_wide_null(RUN_VALUE_NAME);
     let mut hkey: HKEY = std::ptr::null_mut();
-    let status = unsafe {
-        RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey)
-    };
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
     if status != 0 || hkey.is_null() {
         return false;
     }
@@ -530,19 +551,41 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    set_autostart_lang(enabled, Language::Vi)
+}
+
+pub fn set_autostart_lang(enabled: bool, lang: Language) -> Result<(), String> {
     let subkey = to_wide_null(RUN_SUBKEY);
     let val_name = to_wide_null(RUN_VALUE_NAME);
     let mut hkey: HKEY = std::ptr::null_mut();
-    let status = unsafe {
-        RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey)
-    };
-    if status != 0 || hkey.is_null() {
-        return Err(format!("Không mở được Registry Run key (code {})", status));
-    }
-    let _guard = OwnedRegKey(hkey);
     if enabled {
-        let exe =
-            current_exe_path().ok_or_else(|| "Không xác định được đường dẫn .exe".to_string())?;
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                std::ptr::null_mut(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 || hkey.is_null() {
+            return Err(match lang {
+                Language::Vi => format!("Không mở được Registry Run key (code {})", status),
+                Language::En => format!("Failed to open Registry Run key (code {})", status),
+            });
+        }
+        let _guard = OwnedRegKey(hkey);
+        let exe = current_exe_path().ok_or_else(|| {
+            lang.pick(
+                "Không xác định được đường dẫn .exe",
+                "Failed to resolve executable path",
+            )
+            .to_string()
+        })?;
         let cmd = format!("\"{}\" --minimized", exe);
         let wide = to_wide_null(&cmd);
         let byte_len = (wide.len() * 2) as DWORD;
@@ -559,22 +602,40 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         if s == 0 {
             Ok(())
         } else {
-            Err(format!("Không ghi được Registry Run key (code {})", s))
+            Err(match lang {
+                Language::Vi => format!("Không ghi được Registry Run key (code {})", s),
+                Language::En => format!("Failed to write Registry Run key (code {})", s),
+            })
         }
     } else {
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey) };
+        if status == 2 {
+            return Ok(());
+        }
+        if status != 0 || hkey.is_null() {
+            return Err(match lang {
+                Language::Vi => format!("Không mở được Registry Run key (code {})", status),
+                Language::En => format!("Failed to open Registry Run key (code {})", status),
+            });
+        }
+        let _guard = OwnedRegKey(hkey);
         let s = unsafe { RegDeleteValueW(hkey, val_name.as_ptr()) };
         if s == 0 || s == 2 {
             Ok(())
         } else {
-            Err(format!("Không xóa được Registry Run key (code {})", s))
+            Err(match lang {
+                Language::Vi => format!("Không xóa được Registry Run key (code {})", s),
+                Language::En => format!("Failed to delete Registry Run key (code {})", s),
+            })
         }
     }
 }
 
 /// Atomically replaces `dst` with `src` on NTFS using `MoveFileExW`.
 pub fn atomic_replace_file(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
-    let src_w = to_wide_null(&src.to_string_lossy());
-    let dst_w = to_wide_null(&dst.to_string_lossy());
+    let src_w = path_to_wide_null(src);
+    let dst_w = path_to_wide_null(dst);
     let ok = unsafe {
         MoveFileExW(
             src_w.as_ptr(),
@@ -586,7 +647,28 @@ pub fn atomic_replace_file(src: &std::path::Path, dst: &std::path::Path) -> Resu
         Ok(())
     } else {
         let code = unsafe { GetLastError() };
-        Err(format!("MoveFileExW thất bại (code {})", code))
+        Err(format!("MoveFileExW failed (code {})", code))
+    }
+}
+
+/// Atomically moves `src` to `dst` without overwriting an existing destination.
+/// Returns `Ok(true)` if created, `Ok(false)` if `dst` already existed.
+pub fn atomic_create_file_no_overwrite(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<bool, String> {
+    let src_w = path_to_wide_null(src);
+    let dst_w = path_to_wide_null(dst);
+    let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if ok != 0 {
+        Ok(true)
+    } else {
+        let code = unsafe { GetLastError() };
+        if code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS {
+            Ok(false)
+        } else {
+            Err(format!("MoveFileExW failed (code {})", code))
+        }
     }
 }
 
@@ -616,6 +698,11 @@ pub fn get_windows_scroll_lines() -> u32 {
 
 /// Updates Windows scroll-wheel lines per detent immediately across the OS (`u32::MAX` for full screen).
 pub fn set_windows_scroll_lines(lines: u32) -> Result<(), String> {
+    set_windows_scroll_lines_lang(lines, Language::Vi)
+}
+
+/// Updates Windows scroll-wheel lines per detent immediately across the OS (`u32::MAX` for full screen).
+pub fn set_windows_scroll_lines_lang(lines: u32, lang: Language) -> Result<(), String> {
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_SETWHEELSCROLLLINES,
@@ -627,7 +714,12 @@ pub fn set_windows_scroll_lines(lines: u32) -> Result<(), String> {
     if ok != 0 {
         Ok(())
     } else {
-        Err("Không thể cập nhật tốc độ cuộn trên Windows".into())
+        Err(lang
+            .pick(
+                "Không thể cập nhật tốc độ cuộn trên Windows",
+                "Failed to update Windows scroll speed",
+            )
+            .into())
     }
 }
 

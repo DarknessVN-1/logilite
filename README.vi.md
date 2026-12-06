@@ -6,7 +6,7 @@
 
 [![Nền tảng](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/DarknessVN-1/logilite)
 [![Ngôn ngữ](https://img.shields.io/badge/Rust-Native-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Dung lượng](https://img.shields.io/badge/File%20chạy-~3.95%20MB-22C55E?style=flat-square)](#vì-sao-chọn-logilite)
+[![Dung lượng](https://img.shields.io/badge/File%20chạy-~4.00%20MB-22C55E?style=flat-square)](#vì-sao-chọn-logilite)
 [![RAM chạy ngầm](https://img.shields.io/badge/RAM%20khay%20hệ%20thống-~4%20MB%20%7C%200%25%20CPU-3B82F6?style=flat-square)](#vì-sao-chọn-logilite)
 [![Giấy phép: MIT](https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square)](LICENSE)
 
@@ -22,7 +22,7 @@ LogiLite giao tiếp trực tiếp với chuột Logitech qua giao thức **HID+
 
 | Tiêu chí | LogiLite (Đo thực tế) | Logitech G HUB |
 |---|---:|---:|
-| **Dung lượng** | **`3.95 MB`** (1 file `.exe` duy nhất) | `> 1,000 MB` |
+| **Dung lượng** | **`4.00 MB`** (1 file `.exe` duy nhất) | `> 1,000 MB` |
 | **RAM chạy ngầm (`--minimized`)** | **`~4.0 MB`** Working Set (`2.25 MB` Private) | `400 – 600 MB` |
 | **RAM sau khi ẩn cửa sổ xuống khay** | **`~5.1 MB`** Working Set (`0 MB` VRAM) | `400 – 600 MB` |
 | **CPU khi chạy ngầm** | **`0.0%`** (chờ sự kiện `WaitForMultipleObjects`) | `1 – 5%` định kỳ |
@@ -32,6 +32,8 @@ LogiLite giao tiếp trực tiếp với chuột Logitech qua giao thức **HID+
 ---
 
 ## Giao diện & Tính năng Demo
+
+> **Hỗ trợ song ngữ (Tiếng Việt / English):** LogiLite hỗ trợ chuyển đổi tức thì giữa **Tiếng Việt** và **English** trên toàn bộ giao diện, thông báo và menu khay hệ thống Windows qua nút `VI | EN` ở góc trên bên trái, mục **Thiết bị & Hệ thống → Ngôn ngữ giao diện**, menu **Ngôn ngữ** ở khay hệ thống, hoặc cờ `--lang=vi|en`.
 
 ### 1. Cảm biến, Tần số phản hồi (tới 8000 Hz) & 5 mức DPI
 Thanh trượt DPI logarit chính xác cho cảm biến HERO 2 (`100–44.000 DPI` tự khớp 9 dải bước phần cứng), tách riêng DPI trục X/Y, chỉnh độ cao nhận bề mặt (LOD: Thấp / Trung bình / Cao), chọn Polling Rate Không dây (`125–8000 Hz`) & Có dây (`1000 Hz`), đổi nhanh 5 chế độ lưu trong chuột.
@@ -49,12 +51,12 @@ Hỗ trợ bộ lọc chống cuộn nhầm phần cứng (`0x80E0` + lưu cứn
 ![Con lăn & Chống cuộn nhầm](docs/screenshots/tab3_scroll.png)
 
 ### 4. Thiết bị, Chế độ bề mặt di chuột, Khay hệ thống & Sao lưu gốc
-Chuyển **Chế độ bề mặt di chuột (Gaming Surface)** (`Tự động / Bật / Tắt`) áp dụng tức thì, hiển thị minh bạch trạng thái công tắc LIGHTFORCE, bật/tắt bộ nhớ tích hợp, hẹn giờ tự nghỉ tiết kiệm pin, khởi động cùng Windows (`--minimized`), xuất/nhập file `.json`, và tự động tạo **bản sao lưu gốc bất biến** ngay lần đầu kết nối.
+Chuyển **Chế độ bề mặt di chuột (Gaming Surface)** (`Tự động / Bật / Tắt`) và **Công tắc quang-cơ LIGHTFORCE** (`Chỉ quang học / Chế độ Lai`) qua HID++ `0x8090` áp dụng tức thì, bật/tắt bộ nhớ tích hợp, hẹn giờ tự nghỉ tiết kiệm pin, khởi động cùng Windows (`--minimized`), xuất/nhập file `.json`, và tự động tạo **bản sao lưu gốc bất biến** ngay lần đầu kết nối.
 
 ![Thiết bị & Hệ thống](docs/screenshots/tab4_system.png)
 
 ### Biểu tượng % Pin trực tiếp trên thanh Taskbar
-Khi chạy gọn dưới khay hệ thống (`~4 MB RAM`, `0% CPU`), LogiLite hiển thị trực tiếp **số % pin + thanh màu trạng thái** (Xanh lá / Vàng / Đỏ / Xanh dương khi đang sạc). Bấm chuột phải để đổi nhanh **Cấu hình**, **Tần số phản hồi**, **Chế độ bề mặt di chuột**, hoặc **Cập nhật pin ngay**.
+Khi chạy gọn dưới khay hệ thống (`~4 MB RAM`, `0% CPU`), LogiLite hiển thị trực tiếp **số % pin + thanh màu trạng thái** (Xanh lá / Vàng / Đỏ / Xanh dương khi đang sạc). Bấm chuột phải để đổi nhanh **Cấu hình**, **Tần số phản hồi**, **Chế độ bề mặt di chuột**, **Công tắc LIGHTFORCE**, hoặc **Cập nhật pin ngay**.
 
 ---
 
@@ -66,9 +68,9 @@ LogiLite nhận diện thiết bị qua chuẩn **Logitech HID++ 2.0 (`VID 0x046
 
 ### Nhóm 1 — Đã kiểm chứng đầy đủ trên phần cứng thật (Đọc + Ghi hoàn chỉnh)
 
-| Dòng chuột | USB / Wireless PID | Đầu thu PID | Ghi bộ nhớ (`0x8100`) | DPI / LOD / Polling Rate | Chế độ bề mặt (`0x8090`) | Chống cuộn nhầm (`0x80E0`) | Đồng bộ pin thời gian thực |
+| Dòng chuột | USB / Wireless PID | Đầu thu PID | Ghi bộ nhớ (`0x8100`) | DPI / LOD / Polling Rate | Bề mặt & LIGHTFORCE (`0x8090`) | Chống cuộn nhầm (`0x80E0`) | Đồng bộ pin thời gian thực |
 |---|---|---|---|---|---|---|---|
-| **Logitech G PRO X SUPERLIGHT 2** | `0xC09B` / `0x40A9` | `0xC54D` (8K/4K) | **Đầy đủ** (Format `0x07`, 5 slot) | **Đầy đủ** (`100–44K`, X/Y, LOD, `125–8000 Hz`) | **Đầy đủ** (Tự động/Bật/Tắt) | **Đầy đủ** (`100–1000 ms`) | **Đầy đủ** (Push + tự chuyển USB-C) |
+| **Logitech G PRO X SUPERLIGHT 2** | `0xC09B` / `0x40A9` | `0xC54D` (8K/4K) | **Đầy đủ** (Format `0x07`, 5 slot) | **Đầy đủ** (`100–44K`, X/Y, LOD, `125–8000 Hz`) | **Đầy đủ** (Tự động/Bật/Tắt + Chỉ quang học/Lai) | **Đầy đủ** (`100–1000 ms`) | **Đầy đủ** (Push + tự chuyển USB-C) |
 
 ### Nhóm 2 — Tương thích kiến trúc HERO 2 / Format `0x07` (Cần cộng đồng xác nhận thêm)
 
@@ -81,11 +83,11 @@ LogiLite nhận diện thiết bị qua chuẩn **Logitech HID++ 2.0 (`VID 0x046
 
 Các dòng chuột và đầu thu được nhận diện: **G PRO X SUPERLIGHT (Gen 1)** (`0xC094`/`0xC547`), **G PRO Wireless** (`0xC088`/`0xC539`), **G502 X LIGHTSPEED / PLUS** (`0xC095`/`0xC096`/`0xC547`), **G304 / G305** (`0xC53F`), **G903** (`0xC539`), **POWERPLAY** (`0xC53A`), **Logi Bolt** (`0xC548`), **Unifying** (`0xC52B`):
 
-- **Hoạt động an toàn**: Xem % pin & trạng thái sạc trực tiếp trên Taskbar (`0x1004`/`0x1000`), tự đồng bộ khi chuột thức dậy/cắm cáp USB-C, chuyển đổi giữa các profile có sẵn trong chuột, bật/tắt Gaming Surface (`0x8090` nếu chuột có hỗ trợ), chỉnh tốc độ cuộn Windows, sao lưu thô bộ nhớ và kiểm tra thông số qua `logilite-probe`.
+- **Hoạt động an toàn**: Xem % pin & trạng thái sạc trực tiếp trên Taskbar (`0x1004`/`0x1000`), tự đồng bộ khi chuột thức dậy/cắm cáp USB-C, chuyển đổi giữa các profile có sẵn trong chuột, bật/tắt Gaming Surface & công tắc LIGHTFORCE (`0x8090` khi chuột có hỗ trợ, tự động bỏ qua dòng nút cảm ứng từ HITS `0x1B0C`), chỉnh tốc độ cuộn Windows, sao lưu thô bộ nhớ và kiểm tra thông số qua `logilite-probe`.
 - **Cơ chế khóa an toàn**: LogiLite tự động chặn ghi cấu hình đối với định dạng bộ nhớ cũ (`0x03`, `0x04`, `0x05`, `0x06`) để tuyệt đối không làm hỏng cấu hình chuột. Bạn có thể mở [Mouse Support Request](.github/ISSUE_TEMPLATE/mouse_support.yml) kèm kết quả `logilite-probe` (đã che `Unit ID`) để yêu cầu bổ sung hỗ trợ cho mẫu chuột của mình!
 
 ### Giới hạn phần cứng minh bạch
-- **Công tắc quang-cơ LIGHTFORCE (Hybrid / Optical Only)**: Logitech dùng kênh nội bộ đóng không công khai cho tuỳ chọn này; chế độ công tắc do firmware chuột (hoặc G HUB) quản lý — LogiLite hiển thị đúng thực tế thay vì làm nút giả.
+- **Phạm vi hỗ trợ công tắc LIGHTFORCE**: Tính năng chuyển `Chỉ quang học` / `Chế độ Lai` qua HID++ `0x8090` (`status1` bit `0`, cờ `cfg1 & 0x04`) hoạt động trên chuột trang bị công tắc LIGHTFORCE (như PRO X SUPERLIGHT 2). Chuột dùng nút cảm ứng từ HITS (`0x1B0C`) hoặc switch cơ học cũ sẽ tự động ẩn tuỳ chọn này.
 - **Đèn RGB**: Chưa hỗ trợ (dòng mục tiêu PRO X SUPERLIGHT 2 không có LED RGB).
 
 ---
@@ -120,7 +122,7 @@ Các dòng chuột và đầu thu được nhận diện: **G PRO X SUPERLIGHT (
 git clone https://github.com/DarknessVN-1/logilite.git
 cd logilite
 
-# Biên dịch bản phát hành tối ưu (~3.95 MB)
+# Biên dịch bản phát hành tối ưu (~4.00 MB)
 cargo build --release
 
 # Chạy ứng dụng
@@ -128,10 +130,13 @@ cargo build --release
 
 # Chạy ngầm ngay ở khay hệ thống (~4 MB RAM)
 .\target\release\logilite.exe --minimized
+
+# Chạy với giao diện Tiếng Anh hoặc mở thẳng tab bất kỳ
+.\target\release\logilite.exe --lang=en --tab=system
 ```
 
 ### Công cụ kiểm tra phần cứng chỉ đọc (`logilite-probe.exe`)
-Chạy công cụ dòng lệnh nhẹ (`~290 KB`) đi kèm để kiểm tra chuột mà không ghi bất kỳ dữ liệu nào vào thiết bị:
+Chạy công cụ dòng lệnh nhẹ (`~311 KB`) đi kèm để kiểm tra chuột mà không ghi bất kỳ dữ liệu nào vào thiết bị:
 
 ```powershell
 .\target\release\logilite-probe.exe
@@ -141,7 +146,7 @@ Chạy công cụ dòng lệnh nhẹ (`~290 KB`) đi kèm để kiểm tra chu�
 
 ## Đóng góp & Giấy phép
 
-Mọi đóng góp, báo lỗi, dịch đa ngôn ngữ hoặc bổ sung định dạng bộ nhớ cho các dòng chuột Logitech khác đều rất được hoan nghênh! Vui lòng xem [CONTRIBUTING.md](CONTRIBUTING.md) và [SECURITY.md](SECURITY.md).
+Mọi đóng góp, báo lỗi, bản dịch ngôn ngữ mới hoặc bổ sung định dạng bộ nhớ cho các dòng chuột Logitech khác đều rất được hoan nghênh! Vui lòng xem [CONTRIBUTING.md](CONTRIBUTING.md) và [SECURITY.md](SECURITY.md).
 
 Phát hành theo giấy phép [MIT License](LICENSE).
 

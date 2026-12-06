@@ -1,3 +1,4 @@
+use logilite::config::Language;
 use logilite::device::HidppDevice;
 use logilite::profile::{report_rate_hz, REPORT_RATES_HZ};
 
@@ -12,7 +13,11 @@ fn main() {
                 );
                 println!(
                     "Transport: {} (PID 0x{:04X}, DevIdx=0x{:02X}, HID++ v{}.{}, {} features)",
-                    if snap.is_wired { "USB Wired" } else { "LIGHTSPEED Wireless" },
+                    if snap.is_wired {
+                        "USB Wired"
+                    } else {
+                        "LIGHTSPEED Wireless"
+                    },
                     snap.transport_pid,
                     snap.dev_idx,
                     snap.protocol_major,
@@ -20,22 +25,34 @@ fn main() {
                     snap.feature_count
                 );
                 if let Some(bat) = snap.battery {
-                    println!("Battery: {}% ({})", bat.percent, bat.charging.label_vi());
+                    println!(
+                        "Battery: {}% ({})",
+                        bat.percent,
+                        bat.charging.label(Language::En)
+                    );
                 } else {
                     println!("Battery: N/A");
                 }
-                let rates: Vec<String> = REPORT_RATES_HZ
+                let wl_rates: Vec<String> = REPORT_RATES_HZ
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| (snap.supported_wireless_rate_mask & (1 << i)) != 0)
                     .map(|(_, hz)| format!("{}Hz", hz))
                     .collect();
+                let wired_rates: Vec<String> = REPORT_RATES_HZ
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| (snap.supported_wired_rate_mask & (1 << i)) != 0)
+                    .map(|(_, hz)| format!("{}Hz", hz))
+                    .collect();
                 println!(
-                    "Supported Wireless Rates: [{}] | Active Live Rate: {}Hz",
-                    rates.join(", "),
+                    "Supported Wireless Rates: [{}] | Supported Wired Rates: [{}] | Active Live Rate: {}Hz",
+                    wl_rates.join(", "),
+                    wired_rates.join(", "),
                     report_rate_hz(snap.live_report_rate_idx)
                 );
-                println!("DPI Step Ranges parsed: {} tiers (min={}, max={})",
+                println!(
+                    "DPI Step Ranges parsed: {} tiers (min={}, max={})",
                     snap.dpi_ranges.len(),
                     snap.dpi_ranges.first().map(|r| r.min).unwrap_or(0),
                     snap.dpi_ranges.last().map(|r| r.max).unwrap_or(0)
@@ -45,6 +62,10 @@ fn main() {
                     println!(
                         "Gaming Surface Mode (0x8090): {:?} [raw status=({:02X}, {:02X}) cfg=({:02X}, {:02X})]",
                         snap.surface_mode, s0, s1, c0, c1
+                    );
+                    println!(
+                        "LIGHTFORCE Switch Mode (0x8090): {:?}",
+                        snap.lightforce_mode
                     );
                 }
                 if snap.supports_bhop {
@@ -96,12 +117,12 @@ fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("ERROR reading snapshot: {}", e);
+                eprintln!("ERROR reading snapshot: {}", e.message(Language::En));
                 std::process::exit(1);
             }
         },
         Err(e) => {
-            eprintln!("ERROR connecting: {}", e);
+            eprintln!("ERROR connecting: {}", e.message(Language::En));
             std::process::exit(1);
         }
     }

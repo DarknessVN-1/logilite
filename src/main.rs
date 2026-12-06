@@ -1,7 +1,8 @@
 #![windows_subsystem = "windows"]
 
+use logilite::config::Language;
 use logilite::device::{HardwareWorker, HwCommand, HwEvent};
-use logilite::tray::{self, IconKey, TrayAction, TrayController};
+use logilite::tray::{self, IconKey, TrayAction, TrayController, TrayViewState};
 use logilite::ui::{configure_fonts_and_style, ActiveTab, AppUiState, UiOutputAction};
 use logilite::win32::{
     self, CloseHandle, CreateMutexW, GetLastError, ERROR_ALREADY_EXISTS, HANDLE,
@@ -38,6 +39,7 @@ struct LogiLiteApp {
     gpu: Option<GpuState>,
     is_visible: bool,
     last_win_icon_key: Option<IconKey>,
+    last_tray_state: Option<TrayViewState>,
     ui_state: AppUiState,
     worker: HardwareWorker,
     tray: TrayController,
@@ -45,14 +47,26 @@ struct LogiLiteApp {
 }
 
 impl LogiLiteApp {
-    fn new(proxy: EventLoopProxy<AppUserEvent>, start_minimized: bool) -> Self {
+    fn new(
+        proxy: EventLoopProxy<AppUserEvent>,
+        start_minimized: bool,
+        lang_override: Option<Language>,
+    ) -> Self {
+        let mut ui_state = AppUiState::new();
+        if let Some(lang) = lang_override {
+            ui_state.config.language = lang;
+            ui_state.snapshot = logilite::device::DeviceSnapshot::default_for_lang(lang);
+        }
+        let initial_lang = ui_state.config.language;
+        let initial_tray = ui_state.build_tray_state();
+
         let proxy_hw = proxy.clone();
-        let worker = HardwareWorker::spawn(move |ev| {
+        let worker = HardwareWorker::spawn(initial_lang, move |ev| {
             let _ = proxy_hw.send_event(AppUserEvent::Hw(ev));
         });
 
         let proxy_tray = proxy;
-        let tray = TrayController::spawn(move |act| {
+        let tray = TrayController::spawn(initial_tray.clone(), move |act| {
             let _ = proxy_tray.send_event(AppUserEvent::Tray(act));
         });
 
@@ -63,7 +77,8 @@ impl LogiLiteApp {
             gpu: None,
             is_visible: !start_minimized,
             last_win_icon_key: None,
-            ui_state: AppUiState::new(),
+            last_tray_state: Some(initial_tray),
+            ui_state,
             worker,
             tray,
             next_repaint_at: None,
@@ -123,8 +138,8 @@ impl LogiLiteApp {
             &wgpu::DeviceDescriptor {
                 label: Some("logilite-wgpu-device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                    .using_resolution(adapter.limits()),
+                required_limits:
+                    wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
             },
             None,
@@ -183,7 +198,10 @@ impl LogiLiteApp {
         self.window = Some(window);
         self.last_win_icon_key = Some(icon_key);
         self.is_visible = true;
-        self.tray.update(tray_state);
+        if self.last_tray_state.as_ref() != Some(&tray_state) {
+            self.last_tray_state = Some(tray_state.clone());
+            self.tray.update(tray_state);
+        }
 
         if let Some(w) = &self.window {
             w.focus_window();
@@ -194,7 +212,10 @@ impl LogiLiteApp {
     fn sync_tray_and_window_icon(&mut self) {
         let tray_state = self.ui_state.build_tray_state();
         let key = tray_state.icon_key();
-        self.tray.update(tray_state);
+        if self.last_tray_state.as_ref() != Some(&tray_state) {
+            self.last_tray_state = Some(tray_state.clone());
+            self.tray.update(tray_state);
+        }
 
         if self.is_visible && self.last_win_icon_key != Some(key) {
             if let Some(w) = &self.window {
@@ -226,6 +247,9 @@ impl LogiLiteApp {
     }
 
     fn hide_to_tray(&mut self) {
+        if self.ui_state.flush_pending_config_save() {
+            self.sync_tray_and_window_icon();
+        }
         self.is_visible = false;
         self.next_repaint_at = None;
         self.last_win_icon_key = None;
@@ -237,6 +261,13 @@ impl LogiLiteApp {
         self.gpu = None;
         self.window = None;
         win32::trim_working_set();
+    }
+
+    fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.hide_to_tray();
+        self.worker.shutdown();
+        self.tray.shutdown();
+        event_loop.exit();
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -297,11 +328,11 @@ impl LogiLiteApp {
                 let view = frame
                     .texture
                     .create_view(&wgpu::TextureViewDescriptor::default());
-                let mut encoder = gpu
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("logilite-encoder"),
-                    });
+                let mut encoder =
+                    gpu.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("logilite-encoder"),
+                        });
 
                 gpu.egui_renderer.update_buffers(
                     &gpu.device,
@@ -361,10 +392,8 @@ impl LogiLiteApp {
                 UiOutputAction::HideToTray => self.hide_to_tray(),
                 UiOutputAction::SyncTray => self.sync_tray_and_window_icon(),
                 UiOutputAction::QuitApp => {
-                    self.hide_to_tray();
-                    self.worker.send(HwCommand::Shutdown);
-                    self.tray.shutdown();
-                    event_loop.exit();
+                    self.shutdown(event_loop);
+                    break;
                 }
             }
         }
@@ -400,8 +429,12 @@ impl ApplicationHandler<AppUserEvent> for LogiLiteApp {
                         is_wired,
                         connected,
                     } => {
-                        self.ui_state
-                            .apply_battery_update(battery, is_sleeping, is_wired, connected);
+                        self.ui_state.apply_battery_update(
+                            battery,
+                            is_sleeping,
+                            is_wired,
+                            connected,
+                        );
                         self.sync_tray_and_window_icon();
                     }
                     HwEvent::Toast { is_error, message } => {
@@ -420,14 +453,40 @@ impl ApplicationHandler<AppUserEvent> for LogiLiteApp {
             AppUserEvent::Tray(action) => match action {
                 TrayAction::ShowWindow => self.show_window(event_loop),
                 TrayAction::SwitchProfile(slot) => {
-                    self.ui_state.select_slot(slot);
+                    if !self.ui_state.has_unsaved_changes() {
+                        self.ui_state.select_slot(slot);
+                    }
                     self.worker.send(HwCommand::SwitchProfile(slot));
+                    if self.is_visible {
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
                 }
                 TrayAction::QuickSetPollingRate(idx) => {
                     self.worker.send(HwCommand::QuickSetPollingRate(idx));
                 }
                 TrayAction::SetSurfaceMode(mode) => {
                     self.worker.send(HwCommand::SetSurfaceMode(mode));
+                }
+                TrayAction::SetLightforceMode(mode) => {
+                    self.worker.send(HwCommand::SetLightforceMode(mode));
+                }
+                TrayAction::SetLanguage(lang) => {
+                    let mut actions = Vec::new();
+                    self.ui_state.set_language(lang, &mut actions);
+                    for a in actions {
+                        match a {
+                            UiOutputAction::Hw(cmd) => self.worker.send(cmd),
+                            UiOutputAction::SyncTray => self.sync_tray_and_window_icon(),
+                            _ => {}
+                        }
+                    }
+                    if self.is_visible {
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
                 }
                 TrayAction::HardwareTopologyChanged => {
                     self.worker.send(HwCommand::ReconcileConnection);
@@ -436,15 +495,24 @@ impl ApplicationHandler<AppUserEvent> for LogiLiteApp {
                     self.worker.send(HwCommand::RefreshAll);
                 }
                 TrayAction::ToggleAutostart(enable) => {
-                    match win32::set_autostart(enable) {
+                    let lang = self.ui_state.config.language;
+                    match win32::set_autostart_lang(enable, lang) {
                         Ok(()) => {
                             self.ui_state.autostart_enabled = enable;
                             self.ui_state.set_toast(
                                 false,
                                 if enable {
-                                    "Đã bật khởi động ngầm cùng Windows".into()
+                                    lang.pick(
+                                        "Đã bật khởi động ngầm cùng Windows",
+                                        "Enabled Windows startup launch",
+                                    )
+                                    .into()
                                 } else {
-                                    "Đã tắt khởi động cùng Windows".into()
+                                    lang.pick(
+                                        "Đã tắt khởi động cùng Windows",
+                                        "Disabled Windows startup launch",
+                                    )
+                                    .into()
                                 },
                             );
                         }
@@ -457,10 +525,7 @@ impl ApplicationHandler<AppUserEvent> for LogiLiteApp {
                     }
                 }
                 TrayAction::Quit => {
-                    self.hide_to_tray();
-                    self.worker.send(HwCommand::Shutdown);
-                    self.tray.shutdown();
-                    event_loop.exit();
+                    self.shutdown(event_loop);
                 }
             },
         }
@@ -489,10 +554,7 @@ impl ApplicationHandler<AppUserEvent> for LogiLiteApp {
                 if self.ui_state.config.minimize_to_tray {
                     self.hide_to_tray();
                 } else {
-                    self.hide_to_tray();
-                    self.worker.send(HwCommand::Shutdown);
-                    self.tray.shutdown();
-                    event_loop.exit();
+                    self.shutdown(event_loop);
                 }
             }
             WindowEvent::Resized(new_size) => {
@@ -555,23 +617,35 @@ fn main() {
         let _ = std::fs::write(dir.join("crash.log"), format!("{}\n", info));
     }));
 
-    // Single-instance check: wake existing tray instance if already running
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
+
+    // Single-instance check: wake existing tray instance if already running (unless launched --minimized)
     let mutex_name = win32::to_wide_null("Local\\LogiLite_SingleInstance_Mutex");
-    let _mutex_guard = OwnedMutex(unsafe {
-        CreateMutexW(std::ptr::null_mut(), 1, mutex_name.as_ptr())
-    });
+    let _mutex_guard =
+        OwnedMutex(unsafe { CreateMutexW(std::ptr::null_mut(), 1, mutex_name.as_ptr()) });
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        tray::try_wake_existing_instance();
+        if !start_minimized {
+            tray::try_wake_existing_instance();
+        }
         return;
     }
-
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
     let start_tab = std::env::args().find_map(|a| {
         a.strip_prefix("--tab=").map(|t| match t {
             "buttons" => ActiveTab::Buttons,
             "scroll" => ActiveTab::Scroll,
             "system" => ActiveTab::DeviceSystem,
             _ => ActiveTab::DpiSensor,
+        })
+    });
+    let lang_override = std::env::args().find_map(|a| {
+        a.strip_prefix("--lang=").and_then(|v| {
+            if v.eq_ignore_ascii_case("en") {
+                Some(Language::En)
+            } else if v.eq_ignore_ascii_case("vi") {
+                Some(Language::Vi)
+            } else {
+                None
+            }
         })
     });
 
@@ -581,7 +655,7 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
-    let mut app = LogiLiteApp::new(proxy, start_minimized);
+    let mut app = LogiLiteApp::new(proxy, start_minimized, lang_override);
     if let Some(tab) = start_tab {
         app.ui_state.active_tab = tab;
     }

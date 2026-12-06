@@ -1,4 +1,5 @@
-use crate::profile::{report_rate_hz, SurfaceMode, REPORT_RATES_HZ};
+use crate::config::Language;
+use crate::profile::{report_rate_hz, LightforceMode, SurfaceMode, REPORT_RATES_HZ};
 use crate::win32::{
     self, AppendMenuW, CreateBitmap, CreateDIBSection, CreateIconIndirect, CreatePopupMenu,
     CreateWindowExW, DefWindowProcW, DeleteObject, DestroyIcon, DestroyMenu, DestroyWindow,
@@ -16,9 +17,10 @@ use crate::win32::{
 };
 use parking_lot::Mutex;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 pub const TRAY_CLASS_NAME: &str = "LogiLiteTrayHiddenWnd";
 pub const WM_TRAY_CALLBACK: UINT = WM_APP + 1;
@@ -32,10 +34,13 @@ const TIMER_RETRY_TRAY_ADD: usize = 2;
 const CMD_PROFILE_BASE: usize = 1001; // 1001..=1005
 const CMD_RATE_BASE: usize = 2000; // 2000..=2006
 const CMD_SURFACE_BASE: usize = 2500; // 2500=Auto, 2501=On, 2502=Off
+const CMD_LIGHTFORCE_BASE: usize = 2510; // 2510=OpticalOnly, 2511=Hybrid
 const CMD_OPEN_UI: usize = 3001;
 const CMD_REFRESH: usize = 3002;
 const CMD_TOGGLE_AUTOSTART: usize = 3003;
 const CMD_QUIT: usize = 3004;
+const CMD_LANG_VI: usize = 3010;
+const CMD_LANG_EN: usize = 3011;
 
 pub type IconKey = (Option<u8>, bool, bool, bool);
 
@@ -45,13 +50,15 @@ pub enum TrayAction {
     SwitchProfile(u8),
     QuickSetPollingRate(u8),
     SetSurfaceMode(SurfaceMode),
+    SetLightforceMode(LightforceMode),
+    SetLanguage(Language),
     HardwareTopologyChanged,
     RefreshNow,
     ToggleAutostart(bool),
     Quit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayProfileItem {
     pub slot: u8,
     pub name: String,
@@ -60,8 +67,9 @@ pub struct TrayProfileItem {
     pub rate_hz: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayViewState {
+    pub language: Language,
     pub model_name: String,
     pub connected: bool,
     pub is_sleeping: bool,
@@ -73,10 +81,32 @@ pub struct TrayViewState {
     pub active_rate_idx: u8,
     pub supported_rate_mask: u16,
     pub surface_mode: Option<SurfaceMode>,
+    pub lightforce_mode: Option<LightforceMode>,
     pub profiles: Vec<TrayProfileItem>,
 }
 
 impl TrayViewState {
+    pub fn default_for_lang(lang: Language) -> Self {
+        Self {
+            language: lang,
+            model_name: "LogiLite".into(),
+            connected: false,
+            is_sleeping: false,
+            battery_pct: None,
+            charging: false,
+            charging_label: lang
+                .pick("Đang tìm chuột...", "Searching for mouse...")
+                .into(),
+            active_slot: 1,
+            active_dpi: 800,
+            active_rate_idx: 3,
+            supported_rate_mask: 0x007F,
+            surface_mode: None,
+            lightforce_mode: None,
+            profiles: Vec::new(),
+        }
+    }
+
     pub fn icon_key(&self) -> IconKey {
         (
             self.battery_pct,
@@ -89,58 +119,58 @@ impl TrayViewState {
 
 impl Default for TrayViewState {
     fn default() -> Self {
-        Self {
-            model_name: "LogiLite".into(),
-            connected: false,
-            is_sleeping: false,
-            battery_pct: None,
-            charging: false,
-            charging_label: "Đang tìm chuột...".into(),
-            active_slot: 1,
-            active_dpi: 800,
-            active_rate_idx: 3,
-            supported_rate_mask: 0x007F,
-            surface_mode: None,
-            profiles: Vec::new(),
-        }
+        Self::default_for_lang(Language::Vi)
     }
 }
 
 pub fn try_wake_existing_instance() -> bool {
     let cls = win32::to_wide_null(TRAY_CLASS_NAME);
-    let hwnd = unsafe { FindWindowW(cls.as_ptr(), std::ptr::null()) };
-    if !hwnd.is_null() {
-        unsafe {
-            PostMessageW(hwnd, WM_LOGILITE_WAKE, 0, 0);
+    for attempt in 0..5 {
+        let hwnd = unsafe { FindWindowW(cls.as_ptr(), std::ptr::null()) };
+        if !hwnd.is_null() {
+            unsafe {
+                PostMessageW(hwnd, WM_LOGILITE_WAKE, 0, 0);
+            }
+            return true;
         }
-        true
-    } else {
-        false
+        if attempt < 4 {
+            thread::sleep(Duration::from_millis(40));
+        }
     }
+    false
 }
 
 pub struct TrayController {
     state: Arc<Mutex<TrayViewState>>,
     hwnd_atomic: Arc<AtomicIsize>,
+    shutdown_requested: Arc<AtomicBool>,
+    join_handle: Option<thread::JoinHandle<()>>,
 }
 
 impl TrayController {
-    pub fn spawn<F>(on_action: F) -> Self
+    pub fn spawn<F>(initial_state: TrayViewState, on_action: F) -> Self
     where
         F: Fn(TrayAction) + Send + Sync + 'static,
     {
-        let state = Arc::new(Mutex::new(TrayViewState::default()));
+        let state = Arc::new(Mutex::new(initial_state));
         let hwnd_atomic = Arc::new(AtomicIsize::new(0));
+        let shutdown_requested = Arc::new(AtomicBool::new(false));
         let state_bg = Arc::clone(&state);
         let hwnd_bg = Arc::clone(&hwnd_atomic);
+        let shutdown_bg = Arc::clone(&shutdown_requested);
         let callback: Arc<dyn Fn(TrayAction) + Send + Sync> = Arc::new(on_action);
 
-        thread::Builder::new()
+        let join_handle = thread::Builder::new()
             .name("logilite-tray".into())
-            .spawn(move || tray_thread_main(state_bg, hwnd_bg, callback))
+            .spawn(move || tray_thread_main(state_bg, hwnd_bg, shutdown_bg, callback))
             .expect("spawn tray thread");
 
-        Self { state, hwnd_atomic }
+        Self {
+            state,
+            hwnd_atomic,
+            shutdown_requested,
+            join_handle: Some(join_handle),
+        }
     }
 
     pub fn update(&self, new_state: TrayViewState) {
@@ -153,12 +183,16 @@ impl TrayController {
         }
     }
 
-    pub fn shutdown(&self) {
+    pub fn shutdown(&mut self) {
+        self.shutdown_requested.store(true, Ordering::Release);
         let raw = self.hwnd_atomic.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
                 PostMessageW(raw as HWND, WM_LOGILITE_QUIT, 0, 0);
             }
+        }
+        if let Some(h) = self.join_handle.take() {
+            let _ = h.join();
         }
     }
 }
@@ -176,6 +210,7 @@ struct TrayWindowCtx {
 fn tray_thread_main(
     state: Arc<Mutex<TrayViewState>>,
     hwnd_atomic: Arc<AtomicIsize>,
+    shutdown_requested: Arc<AtomicBool>,
     on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
 ) {
     let h_instance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -237,9 +272,15 @@ fn tray_thread_main(
 
     hwnd_atomic.store(hwnd as isize, Ordering::Release);
 
-    // Add initial tray icon
-    unsafe {
-        refresh_tray_icon(hwnd, &mut *ctx_ptr);
+    if shutdown_requested.load(Ordering::Acquire) {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    } else {
+        // Add initial tray icon
+        unsafe {
+            refresh_tray_icon(hwnd, &mut *ctx_ptr);
+        }
     }
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -249,6 +290,8 @@ fn tray_thread_main(
             DispatchMessageW(&msg);
         }
     }
+
+    hwnd_atomic.store(0, Ordering::Release);
 
     // Cleanup Box<TrayWindowCtx>
     unsafe {
@@ -404,9 +447,13 @@ unsafe fn refresh_tray_icon(hwnd: HWND, ctx: &mut TrayWindowCtx) {
             snap.connected,
         );
         let created = create_hicon_from_rgba32(&rgba);
-        old_icon = ctx.current_hicon;
-        ctx.current_hicon = created;
-        created
+        if !created.is_null() {
+            old_icon = ctx.current_hicon;
+            ctx.current_hicon = created;
+            created
+        } else {
+            ctx.current_hicon
+        }
     } else {
         ctx.current_hicon
     };
@@ -442,7 +489,18 @@ unsafe fn refresh_tray_icon(hwnd: HWND, ctx: &mut TrayWindowCtx) {
         ctx.icon_added = true;
         ctx.last_icon_key = Some(icon_key);
         ctx.last_tooltip = tip;
-    } else if !ctx.icon_added {
+    } else if ctx.icon_added {
+        // Explorer may have dropped the icon; try re-adding cleanly before scheduling retry.
+        nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+            ctx.icon_added = true;
+            ctx.last_icon_key = Some(icon_key);
+            ctx.last_tooltip = tip;
+        } else {
+            ctx.icon_added = false;
+            SetTimer(hwnd, TIMER_RETRY_TRAY_ADD, 2000, std::ptr::null());
+        }
+    } else {
         // Explorer taskbar may not be ready yet during Windows startup: retry in 2s.
         SetTimer(hwnd, TIMER_RETRY_TRAY_ADD, 2000, std::ptr::null());
     }
@@ -453,29 +511,54 @@ unsafe fn refresh_tray_icon(hwnd: HWND, ctx: &mut TrayWindowCtx) {
 }
 
 fn format_tooltip(snap: &TrayViewState) -> String {
+    let lang = snap.language;
     if snap.is_sleeping && snap.battery_pct.is_none() {
-        return "LogiLite — Chuột đang ngủ (di chuyển chuột để kết nối)".into();
+        return lang
+            .pick(
+                "LogiLite — Chuột đang ngủ (di chuyển chuột để kết nối)",
+                "LogiLite — Mouse sleeping (move mouse to connect)",
+            )
+            .into();
     }
     if !snap.connected && snap.battery_pct.is_none() {
-        return "LogiLite — Chưa kết nối chuột Logitech".into();
+        return lang
+            .pick(
+                "LogiLite — Chưa kết nối chuột Logitech",
+                "LogiLite — No Logitech mouse connected",
+            )
+            .into();
     }
     let bat_str = match snap.battery_pct {
-        Some(p) if snap.is_sleeping => format!("{}% (Đang ngủ)", p),
+        Some(p) if snap.is_sleeping => match lang {
+            Language::Vi => format!("{}% (Đang ngủ)", p),
+            Language::En => format!("{}% (Sleeping)", p),
+        },
         Some(p) => format!("{}% ({})", p, snap.charging_label),
-        None => "Đang ngủ".into(),
+        None => lang.pick("Đang ngủ", "Sleeping").into(),
     };
-    format!(
-        "LogiLite — {}\nPin: {} | {} DPI | {} Hz | C{}",
-        snap.model_name,
-        bat_str,
-        snap.active_dpi,
-        report_rate_hz(snap.active_rate_idx),
-        snap.active_slot
-    )
+    match lang {
+        Language::Vi => format!(
+            "LogiLite — {}\nPin: {} | {} DPI | {} Hz | C{}",
+            snap.model_name,
+            bat_str,
+            snap.active_dpi,
+            report_rate_hz(snap.active_rate_idx),
+            snap.active_slot
+        ),
+        Language::En => format!(
+            "LogiLite — {}\nBattery: {} | {} DPI | {} Hz | P{}",
+            snap.model_name,
+            bat_str,
+            snap.active_dpi,
+            report_rate_hz(snap.active_rate_idx),
+            snap.active_slot
+        ),
+    }
 }
 
 unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
     let snap = ctx.state.lock().clone();
+    let lang = snap.language;
     let hmenu = CreatePopupMenu();
     if hmenu.is_null() {
         return;
@@ -483,9 +566,30 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
 
     // Header status line
     let header_text = match snap.battery_pct {
-        Some(p) if snap.is_sleeping => format!("{} • Pin: {}% (Đang ngủ)", snap.model_name, p),
-        Some(p) => format!("{} • Pin: {}% ({})", snap.model_name, p, snap.charging_label),
-        None => format!("{} • Chưa kết nối", snap.model_name),
+        Some(p) if snap.is_sleeping => match lang {
+            Language::Vi => format!("{} • Pin: {}% (Đang ngủ)", snap.model_name, p),
+            Language::En => format!("{} • Battery: {}% (Sleeping)", snap.model_name, p),
+        },
+        Some(p) => match lang {
+            Language::Vi => format!(
+                "{} • Pin: {}% ({})",
+                snap.model_name, p, snap.charging_label
+            ),
+            Language::En => {
+                format!(
+                    "{} • Battery: {}% ({})",
+                    snap.model_name, p, snap.charging_label
+                )
+            }
+        },
+        None if snap.is_sleeping => match lang {
+            Language::Vi => format!("{} • Đang ngủ", snap.model_name),
+            Language::En => format!("{} • Sleeping", snap.model_name),
+        },
+        None => match lang {
+            Language::Vi => format!("{} • Chưa kết nối", snap.model_name),
+            Language::En => format!("{} • Disconnected", snap.model_name),
+        },
     };
     let h_w = win32::to_wide_null(&header_text);
     AppendMenuW(hmenu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, h_w.as_ptr());
@@ -498,40 +602,53 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
             continue;
         }
         added_prof = true;
-        let label = format!(
-            "Cấu hình {}: {}  ({} DPI • {} Hz)",
-            p.slot, p.name, p.dpi, p.rate_hz
-        );
+        let label = match lang {
+            Language::Vi => format!(
+                "Cấu hình {}: {}  ({} DPI • {} Hz)",
+                p.slot, p.name, p.dpi, p.rate_hz
+            ),
+            Language::En => format!(
+                "Profile {}: {}  ({} DPI • {} Hz)",
+                p.slot, p.name, p.dpi, p.rate_hz
+            ),
+        };
         let w = win32::to_wide_null(&label);
         let flags = if p.slot == snap.active_slot {
             MF_STRING | MF_CHECKED
         } else {
             MF_STRING
         };
-        AppendMenuW(hmenu, flags, CMD_PROFILE_BASE + (p.slot - 1) as usize, w.as_ptr());
+        AppendMenuW(
+            hmenu,
+            flags,
+            CMD_PROFILE_BASE + p.slot.saturating_sub(1) as usize,
+            w.as_ptr(),
+        );
     }
     if added_prof {
         AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
     }
 
-    // Quick Report Rate submenu
-    let rate_sub = CreatePopupMenu();
-    if !rate_sub.is_null() {
-        for (idx, &hz) in REPORT_RATES_HZ.iter().enumerate() {
-            if (snap.supported_rate_mask & (1 << idx)) == 0 {
-                continue;
+    // Quick Report Rate submenu (only when connected with supported rates)
+    if snap.connected && snap.supported_rate_mask != 0 {
+        let rate_sub = CreatePopupMenu();
+        if !rate_sub.is_null() {
+            for (idx, &hz) in REPORT_RATES_HZ.iter().enumerate() {
+                if (snap.supported_rate_mask & (1 << idx)) == 0 {
+                    continue;
+                }
+                let lbl = format!("{} Hz", hz);
+                let w = win32::to_wide_null(&lbl);
+                let flags = if idx as u8 == snap.active_rate_idx {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                AppendMenuW(rate_sub, flags, CMD_RATE_BASE + idx, w.as_ptr());
             }
-            let lbl = format!("{} Hz", hz);
-            let w = win32::to_wide_null(&lbl);
-            let flags = if idx as u8 == snap.active_rate_idx {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(rate_sub, flags, CMD_RATE_BASE + idx, w.as_ptr());
+            let sub_lbl = win32::to_wide_null(lang.pick("Tần số gửi tín hiệu", "Polling Rate"));
+            AppendMenuW(hmenu, MF_POPUP, rate_sub as usize, sub_lbl.as_ptr());
         }
-        let sub_lbl = win32::to_wide_null("Tần số gửi tín hiệu");
-        AppendMenuW(hmenu, MF_POPUP, rate_sub as usize, sub_lbl.as_ptr());
     }
 
     // Gaming Surface Mode submenu (only when supported by hardware)
@@ -542,7 +659,7 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
                 .into_iter()
                 .enumerate()
             {
-                let w = win32::to_wide_null(mode.label_vi());
+                let w = win32::to_wide_null(mode.label(lang));
                 let flags = if mode == active_surface {
                     MF_STRING | MF_CHECKED
                 } else {
@@ -550,21 +667,76 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
                 };
                 AppendMenuW(surf_sub, flags, CMD_SURFACE_BASE + idx, w.as_ptr());
             }
-            let sub_lbl = win32::to_wide_null("Chế độ bề mặt di chuột");
+            let sub_lbl =
+                win32::to_wide_null(lang.pick("Chế độ bề mặt di chuột", "Gaming Surface Mode"));
             AppendMenuW(hmenu, MF_POPUP, surf_sub as usize, sub_lbl.as_ptr());
         }
     }
 
+    // LIGHTFORCE Switch Mode submenu (only when supported by hardware)
+    if let Some(active_lf) = snap.lightforce_mode {
+        let lf_sub = CreatePopupMenu();
+        if !lf_sub.is_null() {
+            for (idx, mode) in [LightforceMode::OpticalOnly, LightforceMode::Hybrid]
+                .into_iter()
+                .enumerate()
+            {
+                let w = win32::to_wide_null(mode.label(lang));
+                let flags = if mode == active_lf {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                AppendMenuW(lf_sub, flags, CMD_LIGHTFORCE_BASE + idx, w.as_ptr());
+            }
+            let sub_lbl =
+                win32::to_wide_null(lang.pick("Công tắc LIGHTFORCE", "LIGHTFORCE Switches"));
+            AppendMenuW(hmenu, MF_POPUP, lf_sub as usize, sub_lbl.as_ptr());
+        }
+    }
+
+    // Language submenu
+    let lang_sub = CreatePopupMenu();
+    if !lang_sub.is_null() {
+        let vi_w = win32::to_wide_null("Tiếng Việt");
+        let en_w = win32::to_wide_null("English");
+        AppendMenuW(
+            lang_sub,
+            if lang == Language::Vi {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            },
+            CMD_LANG_VI,
+            vi_w.as_ptr(),
+        );
+        AppendMenuW(
+            lang_sub,
+            if lang == Language::En {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            },
+            CMD_LANG_EN,
+            en_w.as_ptr(),
+        );
+        let sub_lbl = win32::to_wide_null(lang.pick("Ngôn ngữ (Language)", "Language"));
+        AppendMenuW(hmenu, MF_POPUP, lang_sub as usize, sub_lbl.as_ptr());
+    }
+
     AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
 
-    let open_w = win32::to_wide_null("Mở LogiLite");
+    let open_w = win32::to_wide_null(lang.pick("Mở LogiLite", "Open LogiLite"));
     AppendMenuW(hmenu, MF_STRING, CMD_OPEN_UI, open_w.as_ptr());
 
-    let refresh_w = win32::to_wide_null("Cập nhật pin ngay");
+    let refresh_w = win32::to_wide_null(lang.pick("Cập nhật pin ngay", "Refresh Battery Now"));
     AppendMenuW(hmenu, MF_STRING, CMD_REFRESH, refresh_w.as_ptr());
 
     let autostart = win32::is_autostart_enabled();
-    let auto_w = win32::to_wide_null("Khởi động cùng Windows (chạy ngầm)");
+    let auto_w = win32::to_wide_null(lang.pick(
+        "Khởi động cùng Windows (chạy ngầm)",
+        "Start with Windows (Tray)",
+    ));
     AppendMenuW(
         hmenu,
         if autostart {
@@ -577,7 +749,7 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
     );
 
     AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-    let quit_w = win32::to_wide_null("Thoát hoàn toàn");
+    let quit_w = win32::to_wide_null(lang.pick("Thoát hoàn toàn", "Quit LogiLite"));
     AppendMenuW(hmenu, MF_STRING, CMD_QUIT, quit_w.as_ptr());
 
     let mut pt = POINT::default();
@@ -611,6 +783,16 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
             _ => SurfaceMode::Off,
         };
         (ctx.on_action)(TrayAction::SetSurfaceMode(mode));
+    } else if (CMD_LIGHTFORCE_BASE..CMD_LIGHTFORCE_BASE + 2).contains(&cmd) {
+        let mode = match cmd - CMD_LIGHTFORCE_BASE {
+            0 => LightforceMode::OpticalOnly,
+            _ => LightforceMode::Hybrid,
+        };
+        (ctx.on_action)(TrayAction::SetLightforceMode(mode));
+    } else if cmd == CMD_LANG_VI {
+        (ctx.on_action)(TrayAction::SetLanguage(Language::Vi));
+    } else if cmd == CMD_LANG_EN {
+        (ctx.on_action)(TrayAction::SetLanguage(Language::En));
     } else if cmd == CMD_OPEN_UI {
         (ctx.on_action)(TrayAction::ShowWindow);
     } else if cmd == CMD_REFRESH {
@@ -653,22 +835,30 @@ unsafe fn create_hicon_from_rgba32(rgba: &[u8; 32 * 32 * 4]) -> HICON {
         std::ptr::null_mut(),
         0,
     );
-    if !hbm_color.is_null() && !bits_ptr.is_null() {
-        let dst = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, 32 * 32 * 4);
-        for i in 0..(32 * 32) {
-            let r = rgba[i * 4];
-            let g = rgba[i * 4 + 1];
-            let b = rgba[i * 4 + 2];
-            let a = rgba[i * 4 + 3];
-            dst[i * 4] = b;
-            dst[i * 4 + 1] = g;
-            dst[i * 4 + 2] = r;
-            dst[i * 4 + 3] = a;
+    if hbm_color.is_null() || bits_ptr.is_null() {
+        if !hbm_color.is_null() {
+            DeleteObject(hbm_color);
         }
+        return std::ptr::null_mut();
+    }
+    let dst = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, 32 * 32 * 4);
+    for i in 0..(32 * 32) {
+        let r = rgba[i * 4];
+        let g = rgba[i * 4 + 1];
+        let b = rgba[i * 4 + 2];
+        let a = rgba[i * 4 + 3];
+        dst[i * 4] = b;
+        dst[i * 4 + 1] = g;
+        dst[i * 4 + 2] = r;
+        dst[i * 4 + 3] = a;
     }
 
     let mask_bytes = [0u8; 32 * 4];
     let hbm_mask = CreateBitmap(32, 32, 1, 1, mask_bytes.as_ptr() as *const c_void);
+    if hbm_mask.is_null() {
+        DeleteObject(hbm_color);
+        return std::ptr::null_mut();
+    }
 
     let info = ICONINFO {
         f_icon: 1,
@@ -679,12 +869,8 @@ unsafe fn create_hicon_from_rgba32(rgba: &[u8; 32 * 32 * 4]) -> HICON {
     };
     let hicon = CreateIconIndirect(&info);
 
-    if !hbm_color.is_null() {
-        DeleteObject(hbm_color);
-    }
-    if !hbm_mask.is_null() {
-        DeleteObject(hbm_mask);
-    }
+    DeleteObject(hbm_color);
+    DeleteObject(hbm_mask);
     hicon
 }
 
@@ -768,10 +954,10 @@ pub fn render_battery_icon_rgba(
     };
 
     if text == "100" {
-        // Condensed 3-digit layout: '1'(3px) + gap(2) + '0'(8px) + gap(2) + '0'(8px) = 23px
+        // Symmetric 3px outer margins + 2px inter-digit gaps: '1'(3..11) '0'(11..19) '0'(21..29)
         draw_glyph_scaled(&mut buf, '1', (3, 6), (2, 2), fg, true);
-        draw_glyph_scaled(&mut buf, '0', (10, 6), (2, 2), fg, true);
-        draw_glyph_scaled(&mut buf, '0', (20, 6), (2, 2), fg, true);
+        draw_glyph_scaled(&mut buf, '0', (11, 6), (2, 2), fg, true);
+        draw_glyph_scaled(&mut buf, '0', (21, 6), (2, 2), fg, true);
     } else {
         let chars: Vec<char> = text.chars().collect();
         let gw = 5 * 2; // 10px per glyph
@@ -924,5 +1110,55 @@ mod tests {
         let tip = format_tooltip(&s);
         assert!(tip.contains("84% (Đang sạc)"));
         assert!(tip.contains("4000 Hz"));
+
+        // English tooltips
+        let en_disc = TrayViewState {
+            language: Language::En,
+            ..Default::default()
+        };
+        assert!(format_tooltip(&en_disc).contains("No Logitech mouse connected"));
+
+        let en_sleep = TrayViewState {
+            language: Language::En,
+            is_sleeping: true,
+            ..Default::default()
+        };
+        assert!(format_tooltip(&en_sleep).contains("Mouse sleeping"));
+
+        let en_active = TrayViewState {
+            language: Language::En,
+            connected: true,
+            model_name: "Logitech G PRO X SUPERLIGHT 2".into(),
+            battery_pct: Some(84),
+            charging: true,
+            charging_label: "Charging".into(),
+            active_dpi: 800,
+            active_rate_idx: 5,
+            active_slot: 1,
+            ..Default::default()
+        };
+        let tip_en = format_tooltip(&en_active);
+        assert!(tip_en.contains("Battery: 84% (Charging)"));
+        assert!(tip_en.contains("4000 Hz"));
+        assert!(tip_en.contains("| P1"));
+
+        let def_en = TrayViewState::default_for_lang(Language::En);
+        assert_eq!(def_en.language, Language::En);
+        assert_eq!(def_en.charging_label, "Searching for mouse...");
+        assert_eq!(def_en.clone(), def_en);
+    }
+
+    #[test]
+    fn test_tray_100_badge_symmetry() {
+        let icon_100 = render_battery_icon_rgba(Some(100), false, false, true);
+        let fg = [0xF4, 0xF4, 0xF6, 0xFF];
+        // Second '0' top horizontal stroke at y=6..8 spans x=23..27 (right margin >= 3px)
+        let p_zero_right = (6 * 32 + 28) * 4;
+        assert_ne!(&icon_100[p_zero_right..p_zero_right + 4], &fg);
+        let p_zero_stroke = (6 * 32 + 24) * 4;
+        assert_eq!(&icon_100[p_zero_stroke..p_zero_stroke + 4], &fg);
+        // Gap between first '0' (ends at x=19) and second '0' (starts at x=21) is empty at x=19..21
+        let p_gap = (8 * 32 + 19) * 4;
+        assert_ne!(&icon_100[p_gap..p_gap + 4], &fg);
     }
 }

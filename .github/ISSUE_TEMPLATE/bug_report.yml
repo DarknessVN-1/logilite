@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug in LogiLite (battery sync, UI, or hardware communication)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please **redact your mouse Unit ID and Windows username** before pasting any probe output.
+  - type: input
+    id: mouse_model
+    attributes:
+      label: Mouse Model
+      placeholder: e.g. Logitech G PRO X SUPERLIGHT 2
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection Mode
+      options:
+        - LIGHTSPEED Wireless Receiver
+        - USB-C Wired
+        - Switching between Wireless & USB-C
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: Windows Version
+      placeholder: e.g. Windows 11 24H2 (x64)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: Sanitized `logilite-probe` Output (Optional)
+      description: Run `logilite-probe.exe` and replace `Unit ID=...` and any username in paths before pasting.
+      render: text

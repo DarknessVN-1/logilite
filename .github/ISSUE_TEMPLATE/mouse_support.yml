@@ -1,0 +1,29 @@
+name: Mouse Support Request
+description: Request full onboard profile support for another Logitech G HID++ 2.0 mouse
+labels: ["hardware-support", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        LogiLite currently writes onboard profiles strictly to verified **Profile Format `0x07`** devices.
+        To help add support for your mouse, run `logilite-probe.exe` while your mouse is awake and paste the **sanitized** output below (replace `Unit ID` and your Windows username).
+  - type: input
+    id: mouse_model
+    attributes:
+      label: Mouse Model
+      placeholder: e.g. Logitech G PRO X SUPERLIGHT 2 DEX / G502 X LIGHTSPEED
+    validations:
+      required: true
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: Sanitized `logilite-probe` Output
+      description: Make sure `Unit ID` and personal file paths are masked before submitting.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Notes
+      placeholder: Which features already work (battery, surface mode, profile switch) and which ones you'd like supported?

@@ -1,0 +1,26 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local AI / analysis artifacts
+graphify-out/
+.claude/
+.gemini/
+
+# Local runtime logs, personal configs, and hardware backups
+LogiLiteData/
+crash.log
+*.log
+*.bak
+factory_*.json
+config.json
+
+# OS & Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini

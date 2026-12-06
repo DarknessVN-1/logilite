@@ -38,22 +38,22 @@ LogiLite talks directly to your Logitech mouse over **native Win32 HID++ 2.0 ove
 ### 1. Sensor, Polling Rate (up to 8000 Hz) & 5-Stage DPI
 Precision logarithmic HERO 2 DPI slider (`100–44,000 DPI` snapped to all 9 native hardware step tiers), independent X/Y DPI split, 3-level Lift-Off Distance (LOD), wireless/wired report rate control, and live onboard profile & stage switching.
 
-![Sensor & DPI](docs/screenshots/tab1_dpi.png)
+![Sensor & DPI](docs/screenshots/en/tab1_dpi.png)
 
 ### 2. Visual Button Remapping (with Left-Click Safety Guard)
 Interactive 5-button mouse diagram + categorized action picker (Mouse & Scroll, DPI & Profile controls, Media keys, Keyboard shortcuts with modifiers). Refuses to save if no button is bound to Left Click.
 
-![Button Remapping](docs/screenshots/tab2_buttons.png)
+![Button Remapping](docs/screenshots/en/tab2_buttons.png)
 
 ### 3. Scroll Wheel, Anti-Accidental BHOP Filter & Windows Scroll Speed
 Hardware BHOP scroll filter (`0x80E0` + Onboard Profile Format `0x07` byte `37`) to ignore accidental single scroll ticks in FPS games (CS2 / Valorant), live Windows scroll speed (`SystemParametersInfoW`), and quick Middle-Click presets.
 
-![Scroll & BHOP](docs/screenshots/tab3_scroll.png)
+![Scroll & BHOP](docs/screenshots/en/tab3_scroll.png)
 
 ### 4. Device Hardware, Gaming Surface Mode, System Tray & Factory Backup
 Live Gaming Surface Mode (`0x8090` — Auto / On / Off), live **LIGHTFORCE Switch Mode (`0x8090` — Optical Only / Hybrid)**, Onboard Memory toggle, per-profile sleep timers, Windows autostart (`--minimized`), JSON profile import/export, immutable automatic factory backup, and a collapsible technical diagnostics drawer.
 
-![Device & System](docs/screenshots/tab4_system.png)
+![Device & System](docs/screenshots/en/tab4_system.png)
 
 ### Dynamic Taskbar Battery Indicator
 While running in the system tray (`~4 MB RAM`, `0% CPU`), LogiLite renders a crisp **32×32 live battery percentage badge** directly on your Windows taskbar (color-coded green / amber / red / blue when charging), with right-click quick switching for **Profiles**, **Polling Rate**, **Gaming Surface Mode**, **LIGHTFORCE Switches**, and instant **Battery Sync**.

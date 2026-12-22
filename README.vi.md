@@ -2,7 +2,7 @@
 
 # LogiLite
 
-**Phần mềm điều khiển chuột Logitech G siêu nhẹ trên Windows — viết bằng Rust, thay thế hoàn toàn Logitech G HUB với bộ nhớ tích hợp và không chạy dịch vụ nền.**
+**Phần mềm siêu nhẹ trên Windows để điều khiển chuột Logitech G và bàn phím MCHOSE Mix 87-III, viết bằng Rust, thay thế hoàn toàn Logitech G HUB với bộ nhớ tích hợp và không chạy dịch vụ nền.**
 
 [![Nền tảng](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/DarknessVN-1/logilite)
 [![Ngôn ngữ](https://img.shields.io/badge/Rust-Native-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
@@ -22,7 +22,7 @@ LogiLite giao tiếp trực tiếp với chuột Logitech qua giao thức **HID+
 
 | Tiêu chí | LogiLite (Đo thực tế) | Logitech G HUB |
 |---|---:|---:|
-| **Dung lượng** | **`4.00 MB`** (1 file `.exe` duy nhất) | `> 1,000 MB` |
+| **Dung lượng** | **`4.73 MB`** (1 file `.exe` duy nhất) | `> 1,000 MB` |
 | **RAM chạy ngầm (`--minimized`)** | **`~4.0 MB`** Working Set (`2.25 MB` Private) | `400 – 600 MB` |
 | **RAM sau khi ẩn cửa sổ xuống khay** | **`~5.1 MB`** Working Set (`0 MB` VRAM) | `400 – 600 MB` |
 | **CPU khi chạy ngầm** | **`0.0%`** (chờ sự kiện `WaitForMultipleObjects`) | `1 – 5%` định kỳ |
@@ -33,7 +33,7 @@ LogiLite giao tiếp trực tiếp với chuột Logitech qua giao thức **HID+
 
 ## Giao diện & Tính năng Demo
 
-> **Hỗ trợ song ngữ (Tiếng Việt / English):** LogiLite hỗ trợ chuyển đổi tức thì giữa **Tiếng Việt** và **English** trên toàn bộ giao diện, thông báo và menu khay hệ thống Windows qua nút `VI | EN` ở góc trên bên trái, mục **Thiết bị & Hệ thống → Ngôn ngữ giao diện**, menu **Ngôn ngữ** ở khay hệ thống, hoặc cờ `--lang=vi|en`.
+> Giao diện ứng dụng dùng Tiếng Việt. Ảnh bên dưới chụp từ bản v0.2 nên còn là thiết kế cũ.
 
 ### 1. Cảm biến, Tần số phản hồi (tới 8000 Hz) & 5 mức DPI
 Thanh trượt DPI logarit chính xác cho cảm biến HERO 2 (`100–44.000 DPI` tự khớp 9 dải bước phần cứng), tách riêng DPI trục X/Y, chỉnh độ cao nhận bề mặt (LOD: Thấp / Trung bình / Cao), chọn Polling Rate Không dây (`125–8000 Hz`) & Có dây (`1000 Hz`), đổi nhanh 5 chế độ lưu trong chuột.
@@ -58,6 +58,9 @@ Chuyển **Chế độ bề mặt di chuột (Gaming Surface)** (`Tự động /
 ### Biểu tượng % Pin trực tiếp trên thanh Taskbar
 Khi chạy gọn dưới khay hệ thống (`~4 MB RAM`, `0% CPU`), LogiLite hiển thị trực tiếp **số % pin + thanh màu trạng thái** (Xanh lá / Vàng / Đỏ / Xanh dương khi đang sạc). Bấm chuột phải để đổi nhanh **Cấu hình**, **Tần số phản hồi**, **Chế độ bề mặt di chuột**, **Công tắc LIGHTFORCE**, hoặc **Cập nhật pin ngay**.
 
+### Bàn phím MCHOSE Mix 87-III
+Cắm USB (`3837:300D`) để chỉnh hành trình và Rapid Trigger từng phím, SOCD / DKS / Mod-Tap / Toggle, cả 4 layer phím, macro, đèn RGB từng phím, tần số quét (1000 đến 8000 Hz) và profile. Ứng dụng lưu bản sao gốc trước lần ghi đầu tiên. Khi đổi tần số quét, bàn phím ngắt USB khoảng 1 giây và LogiLite tự chờ kết nối lại.
+
 ---
 
 ## Danh sách chuột hỗ trợ & Mức độ tương thích
@@ -76,15 +79,15 @@ LogiLite nhận diện thiết bị qua chuẩn **Logitech HID++ 2.0 (`VID 0x046
 
 | Dòng chuột | PID nhận diện | Ghi chú |
 |---|---|---|
-| **Logitech G PRO X SUPERLIGHT 2 DEX** | `0xC09D` / `0xC09F` (đầu thu `0xC54D`) | Dùng chung cảm biến HERO 2, bộ nhớ Format `0x07`, `0x8061`, `0x8090`, `0x80E0`. Hoan nghênh người dùng gửi kết quả `logilite-probe` xác nhận! |
+| **Logitech G PRO X SUPERLIGHT 2 DEX** | `0xC09D` / `0xC09F` (đầu thu `0xC54D`) | Dùng chung cảm biến HERO 2, bộ nhớ Format `0x07`, `0x8061`, `0x8090`, `0x80E0`. Hoan nghênh người dùng gửi xác nhận! |
 | **Các mẫu chuột Logitech G HERO 2 khác dùng Format `0x07`** | Tự động nhận qua HID++ 2.0 | Tự động mở đầy đủ tính năng khi thiết bị báo `profile_format_id == 0x07`. |
 
 ### Nhóm 3 — Theo dõi Pin & Điều khiển trực tiếp an toàn (Các chuột Logitech G HID++ 2.0 khác)
 
 Các dòng chuột và đầu thu được nhận diện: **G PRO X SUPERLIGHT (Gen 1)** (`0xC094`/`0xC547`), **G PRO Wireless** (`0xC088`/`0xC539`), **G502 X LIGHTSPEED / PLUS** (`0xC095`/`0xC096`/`0xC547`), **G304 / G305** (`0xC53F`), **G903** (`0xC539`), **POWERPLAY** (`0xC53A`), **Logi Bolt** (`0xC548`), **Unifying** (`0xC52B`):
 
-- **Hoạt động an toàn**: Xem % pin & trạng thái sạc trực tiếp trên Taskbar (`0x1004`/`0x1000`), tự đồng bộ khi chuột thức dậy/cắm cáp USB-C, chuyển đổi giữa các profile có sẵn trong chuột, bật/tắt Gaming Surface & công tắc LIGHTFORCE (`0x8090` khi chuột có hỗ trợ, tự động bỏ qua dòng nút cảm ứng từ HITS `0x1B0C`), chỉnh tốc độ cuộn Windows, sao lưu thô bộ nhớ và kiểm tra thông số qua `logilite-probe`.
-- **Cơ chế khóa an toàn**: LogiLite tự động chặn ghi cấu hình đối với định dạng bộ nhớ cũ (`0x03`, `0x04`, `0x05`, `0x06`) để tuyệt đối không làm hỏng cấu hình chuột. Bạn có thể mở [Mouse Support Request](.github/ISSUE_TEMPLATE/mouse_support.yml) kèm kết quả `logilite-probe` (đã che `Unit ID`) để yêu cầu bổ sung hỗ trợ cho mẫu chuột của mình!
+- **Hoạt động an toàn**: Xem % pin & trạng thái sạc trực tiếp trên Taskbar (`0x1004`/`0x1000`), tự đồng bộ khi chuột thức dậy/cắm cáp USB-C, chuyển đổi giữa các profile có sẵn trong chuột, bật/tắt Gaming Surface & công tắc LIGHTFORCE (`0x8090` khi chuột có hỗ trợ, tự động bỏ qua dòng nút cảm ứng từ HITS `0x1B0C`), chỉnh tốc độ cuộn Windows, và sao lưu thô bộ nhớ.
+- **Cơ chế khóa an toàn**: LogiLite tự động chặn ghi cấu hình đối với định dạng bộ nhớ cũ (`0x03`, `0x04`, `0x05`, `0x06`) để tuyệt đối không làm hỏng cấu hình chuột. Bạn có thể mở [Mouse Support Request](.github/ISSUE_TEMPLATE/mouse_support.yml) kèm thông tin kỹ thuật trong ứng dụng (đã che `Unit ID`) để yêu cầu bổ sung hỗ trợ cho mẫu chuột của mình!
 
 ### Giới hạn phần cứng minh bạch
 - **Phạm vi hỗ trợ công tắc LIGHTFORCE**: Tính năng chuyển `Chỉ quang học` / `Chế độ Lai` qua HID++ `0x8090` (`status1` bit `0`, cờ `cfg1 & 0x04`) hoạt động trên chuột trang bị công tắc LIGHTFORCE (như PRO X SUPERLIGHT 2). Chuột dùng nút cảm ứng từ HITS (`0x1B0C`) hoặc switch cơ học cũ sẽ tự động ẩn tuỳ chọn này.
@@ -122,7 +125,7 @@ Các dòng chuột và đầu thu được nhận diện: **G PRO X SUPERLIGHT (
 git clone https://github.com/DarknessVN-1/logilite.git
 cd logilite
 
-# Biên dịch bản phát hành tối ưu (~4.00 MB)
+# Biên dịch bản phát hành tối ưu (~4.73 MB)
 cargo build --release
 
 # Chạy ứng dụng
@@ -131,16 +134,12 @@ cargo build --release
 # Chạy ngầm ngay ở khay hệ thống (~4 MB RAM)
 .\target\release\logilite.exe --minimized
 
-# Chạy với giao diện Tiếng Anh hoặc mở thẳng tab bất kỳ
-.\target\release\logilite.exe --lang=en --tab=system
+# Mở thẳng một thiết bị hoặc một tab
+.\target\release\logilite.exe --device=mouse --tab=system
 ```
 
-### Công cụ kiểm tra phần cứng chỉ đọc (`logilite-probe.exe`)
-Chạy công cụ dòng lệnh nhẹ (`~311 KB`) đi kèm để kiểm tra chuột mà không ghi bất kỳ dữ liệu nào vào thiết bị:
-
-```powershell
-.\target\release\logilite-probe.exe
-```
+### Thông tin kỹ thuật khi báo lỗi
+Mở trang **Hệ thống** của chuột rồi bấm **Thông tin kỹ thuật chuột (Nâng cao)**. Hãy che `Unit ID` và tên người dùng Windows trước khi gửi.
 
 ---
 

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting a bug! Please **redact your mouse Unit ID and Windows username** before pasting any probe output.
+        Thank you for reporting a bug! Please **redact your mouse Unit ID and Windows username** before pasting any technical details.
   - type: input
     id: mouse_model
     attributes:
@@ -38,8 +38,8 @@ body:
     validations:
       required: true
   - type: textarea
-    id: probe_output
+    id: technical_details
     attributes:
-      label: Sanitized `logilite-probe` Output (Optional)
-      description: Run `logilite-probe.exe` and replace `Unit ID=...` and any username in paths before pasting.
+      label: Sanitized Technical Details (Optional)
+      description: Copy them from the mouse Hệ thống (System) page, and replace the `Unit ID` and any username in paths before pasting.
       render: text

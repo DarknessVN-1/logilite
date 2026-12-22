@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         LogiLite currently writes onboard profiles strictly to verified **Profile Format `0x07`** devices.
-        To help add support for your mouse, run `logilite-probe.exe` while your mouse is awake and paste the **sanitized** output below (replace `Unit ID` and your Windows username).
+        To help add support for your mouse, open the mouse Hệ thống (System) page in LogiLite while your mouse is awake, expand Thông tin kỹ thuật chuột (Nâng cao), and paste the **sanitized** details below (replace `Unit ID` and your Windows username).
   - type: input
     id: mouse_model
     attributes:
@@ -15,9 +15,9 @@ body:
     validations:
       required: true
   - type: textarea
-    id: probe_output
+    id: technical_details
     attributes:
-      label: Sanitized `logilite-probe` Output
+      label: Sanitized Technical Details
       description: Make sure `Unit ID` and personal file paths are masked before submitting.
       render: text
     validations:

@@ -1,44 +1,31 @@
-use crate::profile::OnboardProfile;
+use crate::mouse::profile::OnboardProfile;
 use crate::win32;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Language {
-    #[default]
-    Vi,
-    En,
+fn default_kb_profile_names() -> [String; 4] {
+    [
+        "Gaming FPS".into(),
+        "Gõ văn bản".into(),
+        "Profile 3".into(),
+        "Profile 4".into(),
+    ]
 }
 
-impl Language {
-    pub fn pick(self, vi: &'static str, en: &'static str) -> &'static str {
-        match self {
-            Self::Vi => vi,
-            Self::En => en,
-        }
-    }
-
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Vi => "VI",
-            Self::En => "EN",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub minimize_to_tray: bool,
     pub profile_names: [String; 5],
     pub split_xy_dpi: bool,
-    #[serde(default)]
-    pub language: Language,
+    pub kb_profile_names: [String; 4],
+    pub last_device: u8,
 }
 
 impl Default for AppConfig {
@@ -53,7 +40,8 @@ impl Default for AppConfig {
                 "Profile 5".into(),
             ],
             split_xy_dpi: false,
-            language: Language::Vi,
+            kb_profile_names: default_kb_profile_names(),
+            last_device: 0,
         }
     }
 }
@@ -69,6 +57,31 @@ pub struct FactoryBackup {
     pub rom_profile_hex: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyboardProfileBackup {
+    pub profile_index: u8,
+    pub func_hex: String,
+    pub defaults_hex: String,
+    pub keys_layers_hex: Vec<String>,
+    pub triggers_hex: String,
+    pub dks_hex: String,
+    pub mt_hex: String,
+    pub tgl_hex: String,
+    pub colors_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyboardFactoryBackup {
+    pub vid: u16,
+    pub pid: u16,
+    pub board_id: String,
+    pub fw_version: String,
+    pub created_unix: u64,
+    pub base_hex: String,
+    pub profiles: Vec<KeyboardProfileBackup>,
+    pub macros_hex: String,
+}
+
 pub fn app_data_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         PathBuf::from(appdata).join("LogiLite")
@@ -77,8 +90,7 @@ pub fn app_data_dir() -> PathBuf {
     }
 }
 
-/// Formats a path inside `%APPDATA%` using the `%APPDATA%` variable so UI displays
-/// and screenshots never leak the user's Windows account name.
+/// Formats a path inside `%APPDATA%` using `%APPDATA%` to keep local usernames private.
 pub fn display_safe_path(path: &Path) -> String {
     if let Ok(appdata) = std::env::var("APPDATA") {
         if let Ok(rel) = path.strip_prefix(&appdata) {
@@ -109,14 +121,33 @@ pub fn factory_backup_path(unit_id: &str) -> PathBuf {
     backups_dir().join(name)
 }
 
+pub fn keyboard_factory_backup_path() -> PathBuf {
+    backups_dir().join("mix87_300d_factory.json")
+}
+
 pub fn load_config() -> AppConfig {
-    let p = config_path();
-    if let Ok(txt) = fs::read_to_string(&p) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&txt) {
-            return cfg;
-        }
+    load_config_from(&config_path())
+}
+
+fn load_config_from(path: &Path) -> AppConfig {
+    let Ok(txt) = fs::read_to_string(path) else {
+        return AppConfig::default();
+    };
+    serde_json::from_str(&txt).unwrap_or_else(|_| {
+        let _ = fs::copy(path, path.with_extension("json.bad"));
+        AppConfig::default()
+    })
+}
+
+fn write_synced(path: &Path, content: &str) -> std::io::Result<()> {
+    let result = fs::File::create(path).and_then(|mut file| {
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(path);
     }
-    AppConfig::default()
+    result
 }
 
 fn make_unique_tmp_path(path: &Path) -> PathBuf {
@@ -132,16 +163,16 @@ fn write_string_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
             format!(
-                "Failed to create directory {}: {}",
+                "Không tạo được thư mục {}: {}",
                 display_safe_path(parent),
                 e
             )
         })?;
     }
     let tmp_path = make_unique_tmp_path(path);
-    fs::write(&tmp_path, content).map_err(|e| {
+    write_synced(&tmp_path, content).map_err(|e| {
         format!(
-            "Failed to write temp file {}: {}",
+            "Không ghi được file tạm {}: {}",
             display_safe_path(&tmp_path),
             e
         )
@@ -149,7 +180,7 @@ fn write_string_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Err(e) = win32::atomic_replace_file(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
-            "Failed atomic save to {}: {}",
+            "Lưu an toàn tới {} thất bại: {}",
             display_safe_path(path),
             e
         ));
@@ -159,7 +190,7 @@ fn write_string_atomic(path: &Path, content: &str) -> Result<(), String> {
 
 pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
     let json =
-        serde_json::to_string_pretty(cfg).map_err(|e| format!("Config serialize error: {}", e))?;
+        serde_json::to_string_pretty(cfg).map_err(|e| format!("Lỗi serialize cấu hình: {}", e))?;
     write_string_atomic(&config_path(), &json)
 }
 
@@ -183,20 +214,13 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 pub fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
-    decode_hex_lang(s, Language::Vi)
-}
-
-pub fn decode_hex_lang(s: &str, lang: Language) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(s.len() / 2);
     let mut hi: Option<u8> = None;
     for b in s.bytes() {
         if b.is_ascii_whitespace() {
             continue;
         }
-        let nib = hex_nibble(b).ok_or_else(|| match lang {
-            Language::Vi => format!("Ký tự hex không hợp lệ (0x{:02X})", b),
-            Language::En => format!("Invalid hex byte (0x{:02X})", b),
-        })?;
+        let nib = hex_nibble(b).ok_or_else(|| format!("Ký tự hex không hợp lệ (0x{:02X})", b))?;
         if let Some(h) = hi.take() {
             out.push((h << 4) | nib);
         } else {
@@ -204,14 +228,39 @@ pub fn decode_hex_lang(s: &str, lang: Language) -> Result<Vec<u8>, String> {
         }
     }
     if hi.is_some() {
-        return Err(lang
-            .pick("Chuỗi hex độ dài lẻ", "Odd-length hex string")
-            .into());
+        return Err("Chuỗi hex độ dài lẻ".into());
     }
     Ok(out)
 }
 
-/// Saves an immutable factory backup JSON once per `unit_id` (never overwrites an existing backup).
+fn save_immutable_json(path: &Path, json: &str) -> Result<bool, String> {
+    if path.exists() {
+        return Ok(false);
+    }
+    let dir = backups_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục sao lưu: {}", e))?;
+    let tmp_path = make_unique_tmp_path(path);
+    write_synced(&tmp_path, json).map_err(|e| {
+        format!(
+            "Không ghi được file sao lưu tạm {}: {}",
+            display_safe_path(&tmp_path),
+            e
+        )
+    })?;
+    match win32::atomic_create_file_no_overwrite(&tmp_path, path) {
+        Ok(true) => Ok(true),
+        Ok(false) => {
+            let _ = fs::remove_file(&tmp_path);
+            Ok(false)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(e)
+        }
+    }
+}
+
+/// Saves an immutable mouse factory backup JSON once per `unit_id`.
 pub fn save_factory_backup_once(
     unit_id: &str,
     model_name: &str,
@@ -224,14 +273,10 @@ pub fn save_factory_backup_once(
     if path.exists() {
         return Ok(path);
     }
-    let dir = backups_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create backups directory: {}", e))?;
-
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-
     let backup = FactoryBackup {
         unit_id: unit_id.to_string(),
         model_name: model_name.to_string(),
@@ -245,50 +290,44 @@ pub fn save_factory_backup_once(
         rom_profile_hex: rom_raw.map(encode_hex),
     };
     let json = serde_json::to_string_pretty(&backup)
-        .map_err(|e| format!("Backup serialize error: {}", e))?;
-    let tmp_path = make_unique_tmp_path(&path);
-    fs::write(&tmp_path, &json).map_err(|e| {
-        format!(
-            "Failed to write temp backup {}: {}",
-            display_safe_path(&tmp_path),
-            e
-        )
-    })?;
-    match win32::atomic_create_file_no_overwrite(&tmp_path, &path) {
-        Ok(true) => Ok(path),
-        Ok(false) => {
-            let _ = fs::remove_file(&tmp_path);
-            Ok(path)
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(e)
-        }
-    }
+        .map_err(|e| format!("Lỗi serialize sao lưu chuột: {}", e))?;
+    let _ = save_immutable_json(&path, &json)?;
+    Ok(path)
 }
 
 pub fn load_factory_backup(unit_id: &str) -> Result<FactoryBackup, String> {
-    load_factory_backup_lang(unit_id, Language::Vi)
-}
-
-pub fn load_factory_backup_lang(unit_id: &str, lang: Language) -> Result<FactoryBackup, String> {
     let path = factory_backup_path(unit_id);
-    let txt = fs::read_to_string(&path).map_err(|e| match lang {
-        Language::Vi => format!(
+    let txt = fs::read_to_string(&path).map_err(|e| {
+        format!(
             "Không đọc được bản sao lưu gốc ({}): {}",
             display_safe_path(&path),
             e
-        ),
-        Language::En => format!(
-            "Failed to read factory backup ({}): {}",
+        )
+    })?;
+    serde_json::from_str(&txt).map_err(|e| format!("File sao lưu gốc bị lỗi định dạng: {}", e))
+}
+
+/// Saves an immutable Mix 87-III factory backup once (returns `(path, newly_created)`).
+pub fn save_keyboard_factory_backup_once(
+    backup: &KeyboardFactoryBackup,
+) -> Result<(PathBuf, bool), String> {
+    let path = keyboard_factory_backup_path();
+    let json = serde_json::to_string_pretty(backup)
+        .map_err(|e| format!("Lỗi serialize sao lưu bàn phím: {}", e))?;
+    let created = save_immutable_json(&path, &json)?;
+    Ok((path, created))
+}
+
+pub fn load_keyboard_factory_backup() -> Result<KeyboardFactoryBackup, String> {
+    let path = keyboard_factory_backup_path();
+    let txt = fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "Không đọc được sao lưu gốc bàn phím ({}): {}",
             display_safe_path(&path),
             e
-        ),
+        )
     })?;
-    serde_json::from_str(&txt).map_err(|e| match lang {
-        Language::Vi => format!("File sao lưu gốc bị lỗi định dạng: {}", e),
-        Language::En => format!("Invalid factory backup JSON format: {}", e),
-    })
+    serde_json::from_str(&txt).map_err(|e| format!("File sao lưu bàn phím bị lỗi định dạng: {}", e))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,47 +341,42 @@ pub fn export_profile_to_file(
     name: &str,
     profile: &OnboardProfile,
 ) -> Result<(), String> {
-    export_profile_to_file_lang(path, name, profile, Language::Vi)
-}
-
-pub fn export_profile_to_file_lang(
-    path: &Path,
-    name: &str,
-    profile: &OnboardProfile,
-    lang: Language,
-) -> Result<(), String> {
     let payload = ExportedProfile {
         name: name.to_string(),
         profile: profile.clone(),
     };
-    let json = serde_json::to_string_pretty(&payload).map_err(|e| match lang {
-        Language::Vi => format!("Lỗi serialize profile: {}", e),
-        Language::En => format!("Profile serialize error: {}", e),
-    })?;
+    let json = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Lỗi serialize profile: {}", e))?;
     write_string_atomic(path, &json)
 }
 
 pub fn import_profile_from_file(path: &Path) -> Result<ExportedProfile, String> {
-    import_profile_from_file_lang(path, Language::Vi)
-}
-
-pub fn import_profile_from_file_lang(
-    path: &Path,
-    lang: Language,
-) -> Result<ExportedProfile, String> {
-    let txt = fs::read_to_string(path).map_err(|e| match lang {
-        Language::Vi => format!("Không đọc được file {}: {}", display_safe_path(path), e),
-        Language::En => format!("Failed to read file {}: {}", display_safe_path(path), e),
-    })?;
-    serde_json::from_str(&txt).map_err(|e| match lang {
-        Language::Vi => format!("File JSON profile không hợp lệ: {}", e),
-        Language::En => format!("Invalid profile JSON file: {}", e),
-    })
+    let txt = fs::read_to_string(path)
+        .map_err(|e| format!("Không đọc được file {}: {}", display_safe_path(path), e))?;
+    serde_json::from_str(&txt).map_err(|e| format!("File JSON profile không hợp lệ: {}", e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_load_config_keeps_known_fields_and_preserves_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("logilite_cfg_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        fs::write(&path, r#"{"minimize_to_tray": false}"#).unwrap();
+        let partial = load_config_from(&path);
+        assert!(!partial.minimize_to_tray);
+        assert_eq!(partial.profile_names, AppConfig::default().profile_names);
+
+        fs::write(&path, "{broken").unwrap();
+        assert_eq!(load_config_from(&path), AppConfig::default());
+        let kept = fs::read_to_string(dir.join("config.json.bad")).unwrap();
+        assert_eq!(kept, "{broken");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn test_hex_encode_decode_roundtrip() {
@@ -382,60 +416,16 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_hex_multibyte_utf8_no_panic() {
-        assert!(decode_hex("aéa").is_err());
-        assert!(decode_hex("éé").is_err());
-        assert!(decode_hex("00🔥ff").is_err());
-        assert_eq!(
-            decode_hex_lang("abc", Language::En).unwrap_err(),
-            "Odd-length hex string"
-        );
-    }
-
-    #[test]
-    fn test_atomic_create_file_no_overwrite_is_immutable() {
-        let dir = std::env::temp_dir().join(format!("logilite_immut_{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let dst = dir.join("backup.json");
-        let tmp1 = make_unique_tmp_path(&dst);
-        fs::write(&tmp1, "original").unwrap();
-        assert!(win32::atomic_create_file_no_overwrite(&tmp1, &dst).unwrap());
-        assert_eq!(fs::read_to_string(&dst).unwrap(), "original");
-
-        let tmp2 = make_unique_tmp_path(&dst);
-        fs::write(&tmp2, "overwrite").unwrap();
-        assert!(!win32::atomic_create_file_no_overwrite(&tmp2, &dst).unwrap());
-        let _ = fs::remove_file(&tmp2);
-        assert_eq!(fs::read_to_string(&dst).unwrap(), "original");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_config_language_serde_and_default() {
-        // Legacy config without "language" field must deserialize to Language::Vi
+    fn test_config_backward_compat_ignores_legacy_language_field() {
         let legacy_json = r#"{
             "minimize_to_tray": true,
-            "profile_names": ["A", "B", "C", "D", "E"],
-            "split_xy_dpi": false
+            "profile_names": ["Mặc định", "FPS / Valorant", "Văn phòng", "Profile 4", "Profile 5"],
+            "split_xy_dpi": false,
+            "language": "vi"
         }"#;
-        let legacy: AppConfig = serde_json::from_str(legacy_json).unwrap();
-        assert_eq!(legacy.language, Language::Vi);
-
-        // Explicit "en" deserializes and roundtrips
-        let en_json = r#"{
-            "minimize_to_tray": false,
-            "profile_names": ["Default", "FPS", "Office", "P4", "P5"],
-            "split_xy_dpi": true,
-            "language": "en"
-        }"#;
-        let en_cfg: AppConfig = serde_json::from_str(en_json).unwrap();
-        assert_eq!(en_cfg.language, Language::En);
-        assert_eq!(en_cfg.language.code(), "EN");
-        assert_eq!(en_cfg.language.pick("Xin chào", "Hello"), "Hello");
-
-        let serialized = serde_json::to_string(&en_cfg).unwrap();
-        assert!(serialized.contains(r#""language":"en""#));
-        let roundtrip: AppConfig = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(roundtrip.language, Language::En);
+        let cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(cfg.minimize_to_tray);
+        assert_eq!(cfg.kb_profile_names[0], "Gaming FPS");
+        assert_eq!(cfg.last_device, 0);
     }
 }

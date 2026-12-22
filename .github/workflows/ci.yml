@@ -38,7 +38,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: logilite-windows-x64
-          path: |
-            target/release/logilite.exe
-            target/release/logilite-probe.exe
+          path: target/release/logilite.exe
           retention-days: 14

@@ -22,4 +22,4 @@ Writing to a mouse's onboard flash memory carries inherent risk if byte layouts 
 If you discover a security issue or a protocol bug that could cause unsafe flash writes on a Logitech device:
 
 - **Do not** post personal serial numbers, full Windows paths containing your username, or raw exploit details publicly.
-- Open a private security advisory via GitHub's **Security -> Advisories -> Report a vulnerability** tab (if enabled on the repository) or open an issue with sanitized `logilite-probe` output (with `Unit ID` redacted).
+- Open a private security advisory via GitHub's **Security -> Advisories -> Report a vulnerability** tab (if enabled on the repository) or open an issue with sanitized technical details (with `Unit ID` redacted).

@@ -7,6 +7,9 @@
 graphify-out/
 .claude/
 .gemini/
+.harness/
+handoff.md
+experience.md
 
 # Local runtime logs, personal configs, and hardware backups
 LogiLiteData/

@@ -17,11 +17,11 @@ cargo clippy --all-targets -- -D warnings
 # Run unit tests (no mouse required)
 cargo test
 
-# Run read-only hardware diagnostics on a connected Logitech mouse
-cargo run --bin logilite-probe
-
 # Run live hardware integration test (requires a connected GPX Superlight 2)
 cargo test test_live_surface_mode_and_bhop -- --ignored --nocapture
+
+# Run live keyboard test (requires a connected MCHOSE Mix 87-III)
+cargo test test_live_mix87 -- --ignored --nocapture
 
 # Build optimized release binaries (~4 MB standalone executable)
 cargo build --release
@@ -33,14 +33,11 @@ LogiLite currently writes onboard profiles strictly to **HID++ 2.0 Profile Forma
 
 If you want to request or contribute support for another Logitech G mouse:
 
-1. Run the read-only probe tool while your mouse is awake:
-   ```powershell
-   cargo run --bin logilite-probe
-   ```
-2. **Privacy check before sharing output**:
+1. With your mouse awake, open its **Hệ thống** (System) page in LogiLite and expand **Thông tin kỹ thuật chuột (Nâng cao)**.
+2. **Privacy check before sharing it**:
    - Replace your `Unit ID` (e.g. `Unit ID=xxxxxxxx`)
    - Replace any Windows username in file paths (e.g. `C:\Users\<user>\...`)
-3. Open a **Mouse Support Request** issue with the sanitized probe output (especially `raw`, `PID`, `HID++ version`, `profile_format_id`, `sector_size`, and `features`).
+3. Open a **Mouse Support Request** issue with those sanitized details.
 
 ## Pull Request Guidelines
 

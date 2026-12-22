@@ -1,13 +1,9 @@
-use crate::config::Language;
 use crate::win32::{
     self, CancelIo, CloseHandle, CreateEventW, CreateFileW, GetLastError, GetOverlappedResult,
-    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
-    HidD_SetNumInputBuffers, HidP_GetCaps, ReadFile, ResetEvent, SetupDiDestroyDeviceInfoList,
-    SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
-    WaitForMultipleObjects, WaitForSingleObject, WriteFile, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
-    ERROR_IO_PENDING, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ,
-    GENERIC_WRITE, GUID, HANDLE, HIDD_ATTRIBUTES, HIDP_CAPS, INVALID_HANDLE_VALUE, OPEN_EXISTING,
-    OVERLAPPED, PHIDP_PREPARSED_DATA, SP_DEVICE_INTERFACE_DATA, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    HidD_SetNumInputBuffers, ReadFile, ResetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    WriteFile, ERROR_IO_PENDING, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, OPEN_EXISTING, OVERLAPPED,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use std::ffi::c_void;
 use std::fmt;
@@ -40,42 +36,28 @@ pub enum HidppError {
 }
 
 impl HidppError {
-    pub fn message(&self, lang: Language) -> String {
-        match (self, lang) {
-            (HidppError::NoDeviceFound, Language::Vi) => {
+    pub fn message(&self) -> String {
+        match self {
+            HidppError::NoDeviceFound => {
                 "Không tìm thấy chuột hoặc đầu thu Logitech (VID 046D)".into()
             }
-            (HidppError::NoDeviceFound, Language::En) => {
-                "No Logitech mouse or receiver found (VID 046D)".into()
-            }
-            (HidppError::IoError(s), Language::Vi) => format!("Lỗi giao tiếp HID: {}", s),
-            (HidppError::IoError(s), Language::En) => format!("HID I/O error: {}", s),
-            (HidppError::Timeout, Language::Vi) => "Hết thời gian chờ phản hồi từ chuột".into(),
-            (HidppError::Timeout, Language::En) => "Timed out waiting for mouse response".into(),
-            (HidppError::DeviceSleeping, Language::Vi) => {
-                "Chuột đang ở chế độ ngủ hoặc tắt nguồn".into()
-            }
-            (HidppError::DeviceSleeping, Language::En) => "Mouse is asleep or powered off".into(),
-            (HidppError::ProtocolError(code), _) => {
+            HidppError::IoError(s) => format!("Lỗi giao tiếp HID: {}", s),
+            HidppError::Timeout => "Hết thời gian chờ phản hồi từ chuột".into(),
+            HidppError::DeviceSleeping => "Chuột đang ở chế độ ngủ hoặc tắt nguồn".into(),
+            HidppError::ProtocolError(code) => {
                 let desc = match code {
                     0x01 => "Unknown",
                     0x02 => "InvalidArgument",
                     0x03 => "OutOfRange",
                     0x04 => "HardwareError",
-                    0x05 => match lang {
-                        Language::Vi => "LogitechInternal (Onboard Mode đang khóa ghi trực tiếp)",
-                        Language::En => "LogitechInternal (Locked by Onboard Mode)",
-                    },
+                    0x05 => "LogitechInternal (Onboard Mode đang khóa ghi trực tiếp)",
                     0x06 => "InvalidFeatureIndex",
                     0x07 => "InvalidFunctionId",
                     0x08 => "Busy / DeviceOffline",
                     0x09 => "Unsupported",
                     _ => "Other",
                 };
-                match lang {
-                    Language::Vi => format!("Lỗi HID++ 2.0 (0x{:02X}: {})", code, desc),
-                    Language::En => format!("HID++ 2.0 error (0x{:02X}: {})", code, desc),
-                }
+                format!("Lỗi HID++ 2.0 (0x{:02X}: {})", code, desc)
             }
         }
     }
@@ -83,7 +65,7 @@ impl HidppError {
 
 impl fmt::Display for HidppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message(Language::Vi))
+        f.write_str(&self.message())
     }
 }
 
@@ -99,18 +81,6 @@ pub struct HidCandidate {
     pub in_len: u16,
     pub out_len: u16,
     pub is_receiver: bool,
-}
-
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -159,153 +129,26 @@ impl Drop for HidTransport {
 
 impl HidTransport {
     pub fn enumerate_logitech_long_channels() -> Vec<HidCandidate> {
-        let mut results = Vec::new();
-        let mut guid = GUID::default();
-        unsafe {
-            HidD_GetHidGuid(&mut guid);
-        }
-
-        let hdev = unsafe {
-            SetupDiGetClassDevsW(
-                &guid,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-            )
-        };
-        if hdev.is_null() || hdev == INVALID_HANDLE_VALUE {
-            return results;
-        }
-
-        let mut idx = 0u32;
-        loop {
-            let mut did = SP_DEVICE_INTERFACE_DATA {
-                cb_size: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-                interface_class_guid: GUID::default(),
-                flags: 0,
-                reserved: 0,
-            };
-            let ok = unsafe {
-                SetupDiEnumDeviceInterfaces(hdev, std::ptr::null_mut(), &guid, idx, &mut did)
-            };
-            if ok == 0 {
-                break;
-            }
-            idx += 1;
-
-            let mut req_size = 0u32;
-            unsafe {
-                SetupDiGetDeviceInterfaceDetailW(
-                    hdev,
-                    &mut did,
-                    std::ptr::null_mut(),
-                    0,
-                    &mut req_size,
-                    std::ptr::null_mut(),
-                );
-            }
-            if req_size < 8 {
-                continue;
-            }
-            let mut buf = vec![0u8; req_size as usize];
-            // On 64-bit Windows, SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize == 8
-            let cb_detail: u32 = if std::mem::size_of::<usize>() == 8 {
-                8
-            } else {
-                6
-            };
-            buf[0..4].copy_from_slice(&cb_detail.to_le_bytes());
-
-            let detail_ok = unsafe {
-                SetupDiGetDeviceInterfaceDetailW(
-                    hdev,
-                    &mut did,
-                    buf.as_mut_ptr() as *mut c_void,
-                    req_size,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            if detail_ok == 0 {
-                continue;
-            }
-
-            // DevicePath UTF-16LE starts at byte offset 4
-            let path_bytes = &buf[4..];
-            let mut u16s = Vec::with_capacity(path_bytes.len() / 2);
-            for &[lo, hi] in path_bytes.as_chunks::<2>().0 {
-                let v = u16::from_le_bytes([lo, hi]);
-                if v == 0 {
-                    break;
-                }
-                u16s.push(v);
-            }
-            let path = String::from_utf16_lossy(&u16s);
-            if !path.to_ascii_lowercase().contains("vid_046d") {
-                continue;
-            }
-
-            let wide = win32::to_wide_null(&path);
-            let h = unsafe {
-                CreateFileW(
-                    wide.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    std::ptr::null_mut(),
-                    OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED,
-                    std::ptr::null_mut(),
-                )
-            };
-            if h.is_null() || h == INVALID_HANDLE_VALUE {
-                continue;
-            }
-            let _guard = OwnedHandle(h);
-
-            let mut attrs = HIDD_ATTRIBUTES {
-                size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
-                ..Default::default()
-            };
-            if unsafe { HidD_GetAttributes(h, &mut attrs) } == 0 {
-                continue;
-            }
-            if attrs.vendor_id != LOGITECH_VID {
-                continue;
-            }
-
-            let mut ppd: PHIDP_PREPARSED_DATA = std::ptr::null_mut();
-            let mut caps = HIDP_CAPS::default();
-            if unsafe { HidD_GetPreparsedData(h, &mut ppd) } != 0 {
-                unsafe {
-                    HidP_GetCaps(ppd, &mut caps);
-                    HidD_FreePreparsedData(ppd);
-                }
-            } else {
-                continue;
-            }
-
-            if caps.usage_page >= 0xFF00
-                && caps.output_report_byte_length == 20
-                && caps.input_report_byte_length == 20
-            {
-                let is_receiver = KNOWN_RECEIVER_PIDS.contains(&attrs.product_id)
-                    || (attrs.product_id & 0xFF00) == 0xC500;
-                results.push(HidCandidate {
-                    path,
-                    vid: attrs.vendor_id,
-                    pid: attrs.product_id,
-                    usage_page: caps.usage_page,
-                    usage: caps.usage,
-                    in_len: caps.input_report_byte_length,
-                    out_len: caps.output_report_byte_length,
+        let mut results: Vec<HidCandidate> = win32::enumerate_hid_devices(LOGITECH_VID, None)
+            .into_iter()
+            .filter(|node| {
+                node.usage_page >= 0xFF00 && node.input_len == 20 && node.output_len == 20
+            })
+            .map(|node| {
+                let is_receiver =
+                    KNOWN_RECEIVER_PIDS.contains(&node.pid) || (node.pid & 0xFF00) == 0xC500;
+                HidCandidate {
+                    path: node.path,
+                    vid: node.vid,
+                    pid: node.pid,
+                    usage_page: node.usage_page,
+                    usage: node.usage,
+                    in_len: node.input_len as u16,
+                    out_len: node.output_len as u16,
                     is_receiver,
-                });
-            }
-        }
-
-        unsafe {
-            SetupDiDestroyDeviceInfoList(hdev);
-        }
+                }
+            })
+            .collect();
 
         // Prefer direct wired mouse connections first, then Lightspeed receivers
         results.sort_by_key(|c| (c.is_receiver, c.pid));

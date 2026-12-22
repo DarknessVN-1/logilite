@@ -1,4 +1,3 @@
-use crate::config::Language;
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_RATES_HZ: [u16; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
@@ -172,6 +171,44 @@ pub fn dpi_step_at(dpi: u16, ranges: &[DpiRange]) -> u16 {
     50
 }
 
+pub fn dpi_step_up(dpi: u16, ranges: &[DpiRange]) -> u16 {
+    let fallback;
+    let list = if ranges.is_empty() {
+        fallback = hero2_default_dpi_ranges();
+        &fallback[..]
+    } else {
+        ranges
+    };
+    let min_all = list.first().map(|r| r.min).unwrap_or(100);
+    let max_all = list.last().map(|r| r.max).unwrap_or(44000);
+    let clamped = dpi.clamp(min_all, max_all);
+    for r in list {
+        if clamped >= r.min && clamped < r.max {
+            return r.step.max(1);
+        }
+    }
+    list.last().map(|r| r.step.max(1)).unwrap_or(50)
+}
+
+pub fn dpi_step_down(dpi: u16, ranges: &[DpiRange]) -> u16 {
+    let fallback;
+    let list = if ranges.is_empty() {
+        fallback = hero2_default_dpi_ranges();
+        &fallback[..]
+    } else {
+        ranges
+    };
+    let min_all = list.first().map(|r| r.min).unwrap_or(100);
+    let max_all = list.last().map(|r| r.max).unwrap_or(44000);
+    let clamped = dpi.clamp(min_all, max_all);
+    for r in list {
+        if clamped > r.min && clamped <= r.max {
+            return r.step.max(1);
+        }
+    }
+    list.first().map(|r| r.step.max(1)).unwrap_or(1)
+}
+
 /// Clamps and rounds `raw` DPI to the exact nearest hardware-supported step.
 pub fn snap_dpi(raw: u16, ranges: &[DpiRange]) -> u16 {
     let fallback;
@@ -227,16 +264,12 @@ impl SurfaceMode {
         (current & !Self::STATUS1_MASK) | self.to_status1_bits()
     }
 
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => lang.pick("Tự động", "Auto"),
-            Self::On => lang.pick("Bật", "On"),
-            Self::Off => lang.pick("Tắt", "Off"),
+            Self::Auto => "Tự động",
+            Self::On => "Bật",
+            Self::Off => "Tắt",
         }
-    }
-
-    pub fn label_vi(self) -> &'static str {
-        self.label(Language::Vi)
     }
 }
 
@@ -268,17 +301,17 @@ impl LightforceMode {
         (current & !Self::STATUS1_MASK) | self.to_status1_bits()
     }
 
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::OpticalOnly => lang.pick("Chỉ quang học", "Optical Only"),
-            Self::Hybrid => lang.pick("Chế độ Lai (Tiết kiệm pin)", "Hybrid (Power Save)"),
+            Self::OpticalOnly => "Chỉ quang học",
+            Self::Hybrid => "Chế độ Lai (Tiết kiệm pin)",
         }
     }
 
-    pub fn short_label(self, lang: Language) -> &'static str {
+    pub fn short_label(self) -> &'static str {
         match self {
-            Self::OpticalOnly => lang.pick("Chỉ quang học", "Optical Only"),
-            Self::Hybrid => lang.pick("Chế độ Lai", "Hybrid"),
+            Self::OpticalOnly => "Chỉ quang học",
+            Self::Hybrid => "Chế độ Lai",
         }
     }
 }
@@ -304,16 +337,12 @@ impl Lod {
         self as u8
     }
 
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Lod::Low => lang.pick("Thấp", "Low"),
-            Lod::Medium => lang.pick("Trung bình", "Medium"),
-            Lod::High => lang.pick("Cao", "High"),
+            Lod::Low => "Thấp",
+            Lod::Medium => "Trung bình",
+            Lod::High => "Cao",
         }
-    }
-
-    pub fn label_vi(self) -> &'static str {
-        self.label(Language::Vi)
     }
 }
 
@@ -376,27 +405,23 @@ impl SpecialAction {
         }
     }
 
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Disabled => lang.pick("Tắt nút", "Disabled"),
-            Self::TiltLeft => lang.pick("Cuộn ngang trái", "Tilt Left"),
-            Self::TiltRight => lang.pick("Cuộn ngang phải", "Tilt Right"),
-            Self::NextDpi => lang.pick("Tăng DPI (+)", "DPI Up (+)"),
-            Self::PrevDpi => lang.pick("Giảm DPI (-)", "DPI Down (-)"),
-            Self::CycleDpi => lang.pick("Chuyển vòng DPI", "Cycle DPI"),
-            Self::DefaultDpi => lang.pick("Về DPI mặc định", "Default DPI"),
-            Self::ShiftDpi => lang.pick("Giữ giảm tâm (DPI Shift)", "DPI Shift"),
-            Self::NextProfile => lang.pick("Chế độ kế tiếp", "Next Profile"),
-            Self::PrevProfile => lang.pick("Chế độ trước đó", "Previous Profile"),
-            Self::CycleProfile => lang.pick("Đổi vòng chế độ", "Cycle Profile"),
+            Self::Disabled => "Tắt nút",
+            Self::TiltLeft => "Cuộn ngang trái",
+            Self::TiltRight => "Cuộn ngang phải",
+            Self::NextDpi => "Tăng DPI (+)",
+            Self::PrevDpi => "Giảm DPI (-)",
+            Self::CycleDpi => "Chuyển vòng DPI",
+            Self::DefaultDpi => "Về DPI mặc định",
+            Self::ShiftDpi => "Giữ giảm tâm (DPI Shift)",
+            Self::NextProfile => "Chế độ kế tiếp",
+            Self::PrevProfile => "Chế độ trước đó",
+            Self::CycleProfile => "Đổi vòng chế độ",
             Self::GShift => "G-Shift",
-            Self::ScrollDown => lang.pick("Cuộn xuống", "Scroll Down"),
-            Self::ScrollUp => lang.pick("Cuộn lên", "Scroll Up"),
+            Self::ScrollDown => "Cuộn xuống",
+            Self::ScrollUp => "Cuộn lên",
         }
-    }
-
-    pub fn label_vi(self) -> &'static str {
-        self.label(Language::Vi)
     }
 }
 
@@ -418,20 +443,17 @@ impl ButtonBinding {
 
     pub fn from_bytes(b: [u8; 4]) -> Self {
         match (b[0], b[1]) {
-            (0x80, 0x00) | (0xFF, _) => Self::Special(SpecialAction::Disabled),
+            (0xFF, _) => Self::Special(SpecialAction::Disabled),
+            (0x80, 0x00) if b[2] == 0 && b[3] == 0 => Self::Special(SpecialAction::Disabled),
             (0x80, 0x01) => Self::MouseButton(u16::from_be_bytes([b[2], b[3]])),
             (0x80, 0x02) => Self::Keyboard {
                 mods: b[2],
                 key: b[3],
             },
             (0x80, 0x03) => Self::Consumer(u16::from_be_bytes([b[2], b[3]])),
-            (0x90, code) => {
-                if let Some(act) = SpecialAction::from_byte(code) {
-                    Self::Special(act)
-                } else {
-                    Self::Unknown(b)
-                }
-            }
+            (0x90, code) if b[2] == 0x00 && b[3] == 0xFF => SpecialAction::from_byte(code)
+                .filter(|&act| act != SpecialAction::Disabled)
+                .map_or(Self::Unknown(b), Self::Special),
             _ => Self::Unknown(b),
         }
     }
@@ -453,55 +475,34 @@ impl ButtonBinding {
         }
     }
 
-    pub fn label(&self, lang: Language) -> String {
+    pub fn label(&self) -> String {
         match *self {
-            Self::MouseButton(0x0001) => lang
-                .pick("Chuột trái (Left Click)", "Left Click (Primary)")
-                .into(),
-            Self::MouseButton(0x0002) => lang
-                .pick("Chuột phải (Right Click)", "Right Click (Secondary)")
-                .into(),
-            Self::MouseButton(0x0004) => lang
-                .pick("Chuột giữa (Middle Click)", "Middle Click (Wheel)")
-                .into(),
-            Self::MouseButton(0x0008) => lang.pick("Quay lại (Back / M4)", "Back (M4)").into(),
-            Self::MouseButton(0x0010) => {
-                lang.pick("Tiến tới (Forward / M5)", "Forward (M5)").into()
-            }
-            Self::MouseButton(m) => match lang {
-                Language::Vi => format!("Nút chuột (0x{:04X})", m),
-                Language::En => format!("Mouse Button (0x{:04X})", m),
-            },
-            Self::Special(act) => act.label(lang).into(),
-            Self::Consumer(0x00CD) => lang
-                .pick("Media: Phát / Tạm dừng", "Media: Play / Pause")
-                .into(),
-            Self::Consumer(0x00B5) => lang.pick("Media: Bài kế tiếp", "Media: Next Track").into(),
-            Self::Consumer(0x00B6) => lang
-                .pick("Media: Bài trước", "Media: Previous Track")
-                .into(),
-            Self::Consumer(0x00E2) => lang.pick("Media: Tắt tiếng (Mute)", "Media: Mute").into(),
-            Self::Consumer(0x00E9) => lang.pick("Media: Tăng âm lượng", "Media: Volume Up").into(),
-            Self::Consumer(0x00EA) => lang
-                .pick("Media: Giảm âm lượng", "Media: Volume Down")
-                .into(),
+            Self::MouseButton(0x0001) => "Chuột trái (Left Click)".into(),
+            Self::MouseButton(0x0002) => "Chuột phải (Right Click)".into(),
+            Self::MouseButton(0x0004) => "Chuột giữa (Middle Click)".into(),
+            Self::MouseButton(0x0008) => "Quay lại (Back / M4)".into(),
+            Self::MouseButton(0x0010) => "Tiến tới (Forward / M5)".into(),
+            Self::MouseButton(m) => format!("Nút chuột (0x{:04X})", m),
+            Self::Special(act) => act.label().into(),
+            Self::Consumer(0x00CD) => "Media: Phát / Tạm dừng".into(),
+            Self::Consumer(0x00B5) => "Media: Bài kế tiếp".into(),
+            Self::Consumer(0x00B6) => "Media: Bài trước".into(),
+            Self::Consumer(0x00E2) => "Media: Tắt tiếng (Mute)".into(),
+            Self::Consumer(0x00E9) => "Media: Tăng âm lượng".into(),
+            Self::Consumer(0x00EA) => "Media: Giảm âm lượng".into(),
             Self::Consumer(u) => format!("Media (0x{:04X})", u),
-            Self::Keyboard { mods, key } => format_hid_shortcut_lang(mods, key, lang),
-            Self::Unknown(raw) => match lang {
-                Language::Vi => format!(
-                    "Tùy chỉnh gốc ({:02X} {:02X} {:02X} {:02X})",
-                    raw[0], raw[1], raw[2], raw[3]
-                ),
-                Language::En => format!(
-                    "Raw Action ({:02X} {:02X} {:02X} {:02X})",
-                    raw[0], raw[1], raw[2], raw[3]
-                ),
-            },
+            Self::Keyboard { mods, key } => format_hid_shortcut(mods, key),
+            Self::Unknown([0x80, 0x00, ..]) => SpecialAction::Disabled.label().into(),
+            Self::Unknown([0x90, code, ..]) if SpecialAction::from_byte(code).is_some() => {
+                SpecialAction::from_byte(code)
+                    .map_or("", SpecialAction::label)
+                    .into()
+            }
+            Self::Unknown(raw) => format!(
+                "Tùy chỉnh gốc ({:02X} {:02X} {:02X} {:02X})",
+                raw[0], raw[1], raw[2], raw[3]
+            ),
         }
-    }
-
-    pub fn label_vi(&self) -> String {
-        self.label(Language::Vi)
     }
 }
 
@@ -581,10 +582,6 @@ pub fn hid_key_name(key: u8) -> String {
 }
 
 pub fn format_hid_shortcut(mods: u8, key: u8) -> String {
-    format_hid_shortcut_lang(mods, key, Language::Vi)
-}
-
-pub fn format_hid_shortcut_lang(mods: u8, key: u8, lang: Language) -> String {
     let mut parts = Vec::new();
     if (mods & 0x01) != 0 {
         parts.push("Ctrl".to_string());
@@ -614,12 +611,9 @@ pub fn format_hid_shortcut_lang(mods: u8, key: u8, lang: Language) -> String {
         parts.push(hid_key_name(key));
     }
     if parts.is_empty() {
-        lang.pick("Phím trống", "Empty Key").into()
+        "Phím trống".into()
     } else {
-        match lang {
-            Language::Vi => format!("Phím: {}", parts.join(" + ")),
-            Language::En => format!("Key: {}", parts.join(" + ")),
-        }
+        format!("Phím: {}", parts.join(" + "))
     }
 }
 
@@ -811,33 +805,17 @@ impl OnboardProfile {
     /// Packs modified settings back into the original 255-byte sector buffer (preserving
     /// unknown/factory tail calibration bytes) and recomputes CRC16-CCITT.
     pub fn to_sector_bytes(&self, ranges: &[DpiRange]) -> Result<Vec<u8>, String> {
-        self.to_sector_bytes_lang(ranges, Language::Vi)
-    }
-
-    /// Localized variant of [`Self::to_sector_bytes`].
-    pub fn to_sector_bytes_lang(
-        &self,
-        ranges: &[DpiRange],
-        lang: Language,
-    ) -> Result<Vec<u8>, String> {
         if !self.has_left_click() {
-            return Err(lang
-                .pick(
-                    "An toàn: Phải có ít nhất 1 nút được gán 'Chuột trái (Left Click)' trước khi lưu!",
-                    "Safety guard: At least one button must remain mapped to 'Left Click' before saving!",
-                )
-                .into());
+            return Err(
+                "An toàn: Phải có ít nhất 1 nút được gán 'Chuột trái (Left Click)' trước khi lưu!"
+                    .into(),
+            );
         }
 
         let mut out = if self.raw.len() >= DEFAULT_SECTOR_SIZE {
             self.raw.clone()
         } else {
-            return Err(lang
-                .pick(
-                    "Thiếu bộ đệm sector gốc (cần đọc từ chuột hoặc ROM 0x0101 trước)",
-                    "Missing original sector buffer (read from mouse or ROM 0x0101 first)",
-                )
-                .into());
+            return Err("Thiếu bộ đệm sector gốc (cần đọc từ chuột hoặc ROM 0x0101 trước)".into());
         };
 
         let wireless = self.wireless_rate_idx.min(6);
@@ -856,12 +834,7 @@ impl OnboardProfile {
             }
         }
         if active_stages.is_empty() {
-            return Err(lang
-                .pick(
-                    "Phải bật ít nhất 1 mức DPI!",
-                    "At least 1 DPI stage must be enabled!",
-                )
-                .into());
+            return Err("Phải bật ít nhất 1 mức DPI!".into());
         }
 
         let map_idx = |orig: u8| -> u8 {
@@ -928,6 +901,21 @@ impl OnboardProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_untouched_button_bytes_survive_roundtrip() {
+        for raw in [
+            [0x80, 0x00, 0x00, 0x00],
+            [0x80, 0x00, 0x12, 0x34],
+            [0x90, 0x05, 0x00, 0xFF],
+            [0x90, 0x05, 0x00, 0x00],
+            [0x90, 0x00, 0x00, 0xFF],
+            [0x90, 0x0B, 0x01, 0x02],
+        ] {
+            assert_eq!(ButtonBinding::from_bytes(raw).to_bytes(), raw);
+        }
+        assert_eq!(ButtonBinding::from_bytes([0xFF; 4]).label(), "Tắt nút");
+    }
 
     fn decode_hex(s: &str) -> Vec<u8> {
         let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -1129,40 +1117,25 @@ mod tests {
     }
 
     #[test]
-    fn test_bilingual_domain_labels() {
-        assert_eq!(SurfaceMode::Auto.label(Language::Vi), "Tự động");
-        assert_eq!(SurfaceMode::Auto.label(Language::En), "Auto");
-        assert_eq!(
-            LightforceMode::OpticalOnly.label(Language::Vi),
-            "Chỉ quang học"
-        );
-        assert_eq!(
-            LightforceMode::OpticalOnly.label(Language::En),
-            "Optical Only"
-        );
-        assert_eq!(
-            LightforceMode::Hybrid.short_label(Language::Vi),
-            "Chế độ Lai"
-        );
-        assert_eq!(LightforceMode::Hybrid.short_label(Language::En), "Hybrid");
-        assert_eq!(Lod::Low.label(Language::En), "Low");
-        assert_eq!(Lod::High.label(Language::En), "High");
-        assert_eq!(SpecialAction::CycleDpi.label(Language::En), "Cycle DPI");
-        assert_eq!(
-            ButtonBinding::LEFT_CLICK.label(Language::En),
-            "Left Click (Primary)"
-        );
+    fn test_domain_labels_vi() {
+        assert_eq!(SurfaceMode::Auto.label(), "Tự động");
+        assert_eq!(LightforceMode::OpticalOnly.label(), "Chỉ quang học");
+        assert_eq!(LightforceMode::Hybrid.short_label(), "Chế độ Lai");
+        assert_eq!(Lod::Low.label(), "Thấp");
+        assert_eq!(Lod::High.label(), "Cao");
+        assert_eq!(SpecialAction::CycleDpi.label(), "Chuyển vòng DPI");
+        assert_eq!(ButtonBinding::LEFT_CLICK.label(), "Chuột trái (Left Click)");
         assert_eq!(
             ButtonBinding::Keyboard {
                 mods: 0x01,
                 key: 0x06
             }
-            .label(Language::En),
-            "Key: Ctrl + C"
+            .label(),
+            "Phím: Ctrl + C"
         );
         assert_eq!(
-            ButtonBinding::Consumer(0x00CD).label(Language::En),
-            "Media: Play / Pause"
+            ButtonBinding::Consumer(0x00CD).label(),
+            "Media: Phát / Tạm dừng"
         );
     }
 
@@ -1211,8 +1184,8 @@ mod tests {
         assert_eq!(ButtonBinding::from_bytes([0xFF, 0xFF, 0xFF, 0xFF]), dis);
 
         // Right-hand modifier bits 0x10..=0x80 render cleanly
-        let rmod = format_hid_shortcut_lang(0xF0, 0x04, Language::En);
-        assert_eq!(rmod, "Key: RCtrl + RShift + RAlt + RWin + A");
+        let rmod = format_hid_shortcut(0xF0, 0x04);
+        assert_eq!(rmod, "Phím: RCtrl + RShift + RAlt + RWin + A");
 
         let ranges = hero2_default_dpi_ranges();
         let mut prof = OnboardProfile::from_bytes(1, captured_sec_0001()).unwrap();
@@ -1245,9 +1218,30 @@ mod tests {
         assert_eq!(prof.power_off_sec, 500);
 
         prof.buttons[0] = ButtonBinding::Special(SpecialAction::Disabled);
-        let en_err = prof
-            .to_sector_bytes_lang(&ranges, Language::En)
-            .unwrap_err();
-        assert!(en_err.contains("Left Click"));
+        let err = prof.to_sector_bytes(&ranges).unwrap_err();
+        assert!(err.contains("Chuột trái"));
+    }
+
+    #[test]
+    fn test_dpi_step_up_down_across_all_tier_boundaries() {
+        let ranges = hero2_default_dpi_ranges();
+        for b in [
+            100u16, 200, 500, 1000, 2000, 5000, 10000, 20000, 32000, 44000,
+        ] {
+            if b < 44000 {
+                let step = dpi_step_up(b, &ranges);
+                let up = snap_dpi(b + step, &ranges);
+                assert_eq!(up, b + step);
+                assert!(up > b);
+                assert_eq!(snap_dpi(up - dpi_step_down(up, &ranges), &ranges), b);
+            }
+            if b > 100 {
+                let step = dpi_step_down(b, &ranges);
+                let dn = snap_dpi(b - step, &ranges);
+                assert_eq!(dn, b - step);
+                assert!(dn < b);
+                assert_eq!(snap_dpi(dn + dpi_step_up(dn, &ranges), &ranges), b);
+            }
+        }
     }
 }

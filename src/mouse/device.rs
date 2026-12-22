@@ -1,12 +1,13 @@
-use crate::config::{self, Language};
-use crate::hid_transport::{HidTransport, HidppError, WaitOutcome};
-use crate::profile::{
+use crate::config;
+use crate::mouse::hidpp::{HidTransport, HidppError, WaitOutcome};
+use crate::mouse::profile::{
     hero2_default_dpi_ranges, parse_dpi_ranges, verify_sector_crc, DpiRange, LightforceMode,
     OnboardProfile, ProfileDirectory, SurfaceMode, DEFAULT_SECTOR_SIZE,
 };
 use crate::win32::{
     self, CloseHandle, CreateEventW, SetEvent, WaitForSingleObject, HANDLE, INVALID_HANDLE_VALUE,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -38,7 +39,7 @@ pub struct FeatureEntry {
     pub version: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChargingState {
     Discharging,
     Recharging,
@@ -71,25 +72,21 @@ impl ChargingState {
         )
     }
 
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Discharging => lang.pick("Đang dùng pin", "On Battery"),
-            Self::Recharging => lang.pick("Đang sạc", "Charging"),
-            Self::AlmostFull => lang.pick("Sắp đầy", "Almost Full"),
-            Self::Full => lang.pick("Pin đầy", "Full"),
-            Self::SlowRecharge => lang.pick("Sạc chậm", "Slow Charging"),
-            Self::InvalidBattery => lang.pick("Lỗi pin", "Battery Error"),
-            Self::ThermalError => lang.pick("Quá nhiệt", "Thermal Error"),
-            Self::Unknown(_) => lang.pick("Không rõ", "Unknown"),
+            Self::Discharging => "Đang dùng pin",
+            Self::Recharging => "Đang sạc",
+            Self::AlmostFull => "Sắp đầy",
+            Self::Full => "Pin đầy",
+            Self::SlowRecharge => "Sạc chậm",
+            Self::InvalidBattery => "Lỗi pin",
+            Self::ThermalError => "Quá nhiệt",
+            Self::Unknown(_) => "Không rõ",
         }
-    }
-
-    pub fn label_vi(self) -> &'static str {
-        self.label(Language::Vi)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatteryInfo {
     pub percent: u8,
     pub level_flags: u8,
@@ -203,7 +200,7 @@ pub fn parse_hidpp_notification(
     None
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnboardDesc {
     pub memory_model_id: u8,
     pub profile_format_id: u8,
@@ -215,7 +212,7 @@ pub struct OnboardDesc {
     pub sector_size: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceSnapshot {
     pub connected: bool,
     pub is_sleeping: bool,
@@ -253,8 +250,8 @@ pub struct DeviceSnapshot {
     pub feature_count: usize,
 }
 
-impl DeviceSnapshot {
-    pub fn default_for_lang(lang: Language) -> Self {
+impl Default for DeviceSnapshot {
+    fn default() -> Self {
         Self {
             connected: false,
             is_sleeping: false,
@@ -264,9 +261,7 @@ impl DeviceSnapshot {
             protocol_major: 0,
             protocol_minor: 0,
             raw_name: String::new(),
-            display_name: lang
-                .pick("Chưa kết nối chuột Logitech", "No Logitech mouse connected")
-                .into(),
+            display_name: "Chưa kết nối chuột Logitech".into(),
             unit_id: String::new(),
             wireless_pid: 0,
             wired_pid: 0,
@@ -293,12 +288,6 @@ impl DeviceSnapshot {
             factory_backup_path: None,
             feature_count: 0,
         }
-    }
-}
-
-impl Default for DeviceSnapshot {
-    fn default() -> Self {
-        Self::default_for_lang(Language::Vi)
     }
 }
 
@@ -438,10 +427,15 @@ impl HidppDevice {
         let cnt_resp = self.transport.request(self.dev_idx, fs_idx, 0, &[], 600)?;
         let count = cnt_resp[4] as usize;
         for i in 0..=count {
-            if let Ok(fr) = self
-                .transport
-                .request(self.dev_idx, fs_idx, 1, &[i as u8], 600)
-            {
+            let mut request = || {
+                self.transport
+                    .request(self.dev_idx, fs_idx, 1, &[i as u8], 600)
+            };
+            let response = match request() {
+                Err(HidppError::Timeout) => request(),
+                other => other,
+            };
+            if let Some(fr) = skip_unsupported(response)? {
                 let fid = u16::from_be_bytes([fr[4], fr[5]]);
                 self.features.insert(
                     fid,
@@ -610,6 +604,19 @@ impl HidppDevice {
         hero2_default_dpi_ranges()
     }
 
+    fn read_live_report_rate(&mut self) -> Option<u8> {
+        if self.feature_index(FEAT_EXTENDED_REPORT_RATE).is_some() {
+            let conn_type = u8::from(self.transport.is_receiver);
+            return self
+                .req_feat(FEAT_EXTENDED_REPORT_RATE, 2, &[conn_type], 600)
+                .ok()
+                .map(|r| r[4].min(6));
+        }
+        self.req_feat(FEAT_REPORT_RATE_LEGACY, 1, &[], 600)
+            .ok()
+            .map(|r| legacy_rate_idx(r[4]))
+    }
+
     pub fn read_report_rate_info(&mut self) -> (u16, u16, u8) {
         if self.feature_index(FEAT_EXTENDED_REPORT_RATE).is_some() {
             // ConnectionType: 0x00 = Wired, 0x01 = GamingWireless
@@ -626,29 +633,14 @@ impl HidppDevice {
                 .ok()
                 .filter(|&m| m != 0)
                 .unwrap_or(0x007F);
-            let conn_type = if self.transport.is_receiver {
-                0x01
-            } else {
-                0x00
-            };
-            let current = self
-                .req_feat(FEAT_EXTENDED_REPORT_RATE, 2, &[conn_type], 600)
-                .map(|r| r[4].min(6))
-                .unwrap_or(3);
-            return (wireless_mask, wired_mask, current);
+            return (
+                wireless_mask,
+                wired_mask,
+                self.read_live_report_rate().unwrap_or(3),
+            );
         }
         if self.feature_index(FEAT_REPORT_RATE_LEGACY).is_some() {
-            let current_ms = self
-                .req_feat(FEAT_REPORT_RATE_LEGACY, 1, &[], 600)
-                .map(|r| r[4])
-                .unwrap_or(1);
-            let idx = match current_ms {
-                8 => 0,
-                4 => 1,
-                2 => 2,
-                _ => 3,
-            };
-            return (0x000F, 0x000F, idx);
+            return (0x000F, 0x000F, self.read_live_report_rate().unwrap_or(3));
         }
         (0x007F, 0x000F, 3)
     }
@@ -673,26 +665,14 @@ impl HidppDevice {
         &mut self,
         mode: SurfaceMode,
     ) -> Result<(SurfaceMode, (u8, u8)), HidppError> {
-        self.set_surface_mode_lang(mode, Language::Vi)
-    }
-
-    /// Localized variant of [`Self::set_surface_mode`].
-    pub fn set_surface_mode_lang(
-        &mut self,
-        mode: SurfaceMode,
-        lang: Language,
-    ) -> Result<(SurfaceMode, (u8, u8)), HidppError> {
-        let cfg = self.read_mode_config().unwrap_or((0x00, 0x00));
+        let cfg_r = self.req_feat(FEAT_MODE_STATUS, 2, &[], 600)?;
+        let cfg = (cfg_r[4], cfg_r[5]);
         if (cfg.1 & 0x08) == 0 {
             return Err(HidppError::IoError(
-                lang.pick(
-                    "Chuột này không hỗ trợ chế độ bề mặt di chuột (Gaming Surface Mode)",
-                    "This mouse does not support Gaming Surface Mode",
-                )
-                .into(),
+                "Chuột này không hỗ trợ chế độ bề mặt di chuột (Gaming Surface Mode)".into(),
             ));
         }
-        let cur_s1 = self.read_mode_status().map(|(_, s1)| s1).unwrap_or(0x00);
+        let cur_s1 = self.req_feat(FEAT_MODE_STATUS, 0, &[], 600)?[5];
         let new_s1 = mode.apply_to_status1(cur_s1);
         let params = [0x00, new_s1, 0x00, SurfaceMode::STATUS1_MASK];
         self.req_feat(FEAT_MODE_STATUS, 1, &params, 800)?;
@@ -700,20 +680,12 @@ impl HidppDevice {
         let status = (r[4], r[5]);
         let actual = SurfaceMode::from_status1(status.1);
         if actual != Some(mode) {
-            return Err(HidppError::IoError(match lang {
-                Language::Vi => format!(
-                    "Phần cứng chưa xác nhận chế độ '{}' (phản hồi: {:02X} {:02X})",
-                    mode.label(lang),
-                    status.0,
-                    status.1
-                ),
-                Language::En => format!(
-                    "Hardware did not confirm surface mode '{}' (reply: {:02X} {:02X})",
-                    mode.label(lang),
-                    status.0,
-                    status.1
-                ),
-            }));
+            return Err(HidppError::IoError(format!(
+                "Phần cứng chưa xác nhận chế độ '{}' (phản hồi: {:02X} {:02X})",
+                mode.label(),
+                status.0,
+                status.1
+            )));
         }
         Ok((mode, status))
     }
@@ -724,35 +696,19 @@ impl HidppDevice {
         &mut self,
         mode: LightforceMode,
     ) -> Result<(LightforceMode, (u8, u8)), HidppError> {
-        self.set_lightforce_mode_lang(mode, Language::Vi)
-    }
-
-    /// Localized variant of [`Self::set_lightforce_mode`].
-    pub fn set_lightforce_mode_lang(
-        &mut self,
-        mode: LightforceMode,
-        lang: Language,
-    ) -> Result<(LightforceMode, (u8, u8)), HidppError> {
         if self.feature_index(FEAT_ANALOG_BUTTONS).is_some() {
             return Err(HidppError::IoError(
-                lang.pick(
-                    "Chuột này dùng nút cảm ứng từ HITS, không có công tắc quang-cơ LIGHTFORCE",
-                    "This mouse uses HITS analog switches rather than LIGHTFORCE optical-mechanical switches",
-                )
-                .into(),
+                "Chuột này dùng nút cảm ứng từ HITS, không có công tắc quang-cơ LIGHTFORCE".into(),
             ));
         }
-        let cfg = self.read_mode_config().unwrap_or((0x00, 0x00));
+        let cfg_r = self.req_feat(FEAT_MODE_STATUS, 2, &[], 600)?;
+        let cfg = (cfg_r[4], cfg_r[5]);
         if (cfg.1 & 0x04) == 0 {
             return Err(HidppError::IoError(
-                lang.pick(
-                    "Chuột này không hỗ trợ chuyển chế độ công tắc LIGHTFORCE",
-                    "This mouse does not support LIGHTFORCE switch mode switching",
-                )
-                .into(),
+                "Chuột này không hỗ trợ chuyển chế độ công tắc LIGHTFORCE".into(),
             ));
         }
-        let cur_s1 = self.read_mode_status().map(|(_, s1)| s1).unwrap_or(0x00);
+        let cur_s1 = self.req_feat(FEAT_MODE_STATUS, 0, &[], 600)?[5];
         let new_s1 = mode.apply_to_status1(cur_s1);
         let params = [0x00, new_s1, 0x00, LightforceMode::STATUS1_MASK];
         self.req_feat(FEAT_MODE_STATUS, 1, &params, 800)?;
@@ -760,20 +716,12 @@ impl HidppDevice {
         let status = (r[4], r[5]);
         let actual = LightforceMode::from_status1(status.1);
         if actual != mode {
-            return Err(HidppError::IoError(match lang {
-                Language::Vi => format!(
-                    "Phần cứng chưa xác nhận chế độ công tắc '{}' (phản hồi: {:02X} {:02X})",
-                    mode.label(lang),
-                    status.0,
-                    status.1
-                ),
-                Language::En => format!(
-                    "Hardware did not confirm switch mode '{}' (reply: {:02X} {:02X})",
-                    mode.label(lang),
-                    status.0,
-                    status.1
-                ),
-            }));
+            return Err(HidppError::IoError(format!(
+                "Phần cứng chưa xác nhận chế độ công tắc '{}' (phản hồi: {:02X} {:02X})",
+                mode.label(),
+                status.0,
+                status.1
+            )));
         }
         Ok((mode, status))
     }
@@ -806,7 +754,9 @@ impl HidppDevice {
             }
         };
         self.req_feat(FEAT_BUNNY_HOPPING, 2, &[units], 800)?;
-        let readback = self.read_bunny_hopping().unwrap_or(None);
+        let r = self.req_feat(FEAT_BUNNY_HOPPING, 1, &[], 600)?;
+        let units = r[4];
+        let readback = (!matches!(units, 0x00 | 0xFF)).then(|| (units as u16) * 10);
         Ok(readback)
     }
 
@@ -863,6 +813,12 @@ impl HidppDevice {
     }
 
     pub fn read_sector(&mut self, sector: u16, sector_size: usize) -> Result<Vec<u8>, HidppError> {
+        if sector_size < 16 {
+            return Err(HidppError::IoError(format!(
+                "Kích thước sector không hợp lệ: {}",
+                sector_size
+            )));
+        }
         let mut buf = vec![0u8; sector_size];
         let mut off = 0usize;
         while off < sector_size {
@@ -890,16 +846,6 @@ impl HidppDevice {
     /// Writes a full sector via `0x8100` (`f6` startWrite, `f7` writeData chunks, `f8` endWrite)
     /// and verifies read-back + CRC16. Skips flash write if contents are already identical.
     pub fn write_sector_verified(&mut self, sector: u16, data: &[u8]) -> Result<bool, HidppError> {
-        self.write_sector_verified_lang(sector, data, Language::Vi)
-    }
-
-    /// Localized variant of [`Self::write_sector_verified`].
-    pub fn write_sector_verified_lang(
-        &mut self,
-        sector: u16,
-        data: &[u8],
-        lang: Language,
-    ) -> Result<bool, HidppError> {
         let size = data.len();
         if let Ok(existing) = self.read_sector(sector, size) {
             if existing == data {
@@ -925,19 +871,12 @@ impl HidppDevice {
 
         self.req_feat(FEAT_ONBOARD_PROFILES, 8, &[], 2000)?;
 
-        // Read-back verification
         let readback = self.read_sector(sector, size)?;
         if readback != data || !verify_sector_crc(&readback) {
-            return Err(HidppError::IoError(match lang {
-                Language::Vi => format!(
-                    "Xác minh dữ liệu lưu trên chuột thất bại (vùng nhớ 0x{:04X})",
-                    sector
-                ),
-                Language::En => format!(
-                    "Onboard memory write verification failed (sector 0x{:04X})",
-                    sector
-                ),
-            }));
+            return Err(HidppError::IoError(format!(
+                "Xác minh dữ liệu lưu trên chuột thất bại (vùng nhớ 0x{:04X})",
+                sector
+            )));
         }
         Ok(true)
     }
@@ -1007,12 +946,13 @@ impl HidppDevice {
         };
 
         if self.feature_index(FEAT_ONBOARD_PROFILES).is_some() {
-            if let Ok(desc) = self.read_onboard_desc() {
+            if let Some(desc) = skip_unsupported(self.read_onboard_desc())? {
                 let sector_size = desc.sector_size;
                 snap.onboard_desc = Some(desc);
-                snap.onboard_mode = self.get_onboard_mode().unwrap_or(true);
-                snap.active_profile_slot = self.get_current_profile().unwrap_or(1);
-                snap.active_dpi_idx = self.get_current_dpi_index().unwrap_or(0);
+                snap.onboard_mode = skip_unsupported(self.get_onboard_mode())?.unwrap_or(true);
+                snap.active_profile_slot =
+                    skip_unsupported(self.get_current_profile())?.unwrap_or(1);
+                snap.active_dpi_idx = skip_unsupported(self.get_current_dpi_index())?.unwrap_or(0);
 
                 // Read ROM factory template 0x0101 once and cache per device handle
                 let rom_raw = if let Some(cached) = &self.cached_rom_raw {
@@ -1028,7 +968,7 @@ impl HidppDevice {
 
                 // Read Directory sector 0x0000
                 let mut raw_profiles_for_backup: Vec<(u16, Vec<u8>)> = Vec::new();
-                if let Ok(dir_bytes) = self.read_sector(0x0000, sector_size) {
+                if let Some(dir_bytes) = skip_unsupported(self.read_sector(0x0000, sector_size))? {
                     let crc_ok = verify_sector_crc(&dir_bytes);
                     let stored_crc = u16::from_be_bytes([
                         dir_bytes[sector_size - 2],
@@ -1040,7 +980,9 @@ impl HidppDevice {
                     let count = desc.profile_count.clamp(1, 5);
                     for slot in 1..=count {
                         let sec_id = slot as u16;
-                        if let Ok(sec_bytes) = self.read_sector(sec_id, sector_size) {
+                        if let Some(sec_bytes) =
+                            skip_unsupported(self.read_sector(sec_id, sector_size))?
+                        {
                             let ok = verify_sector_crc(&sec_bytes);
                             let scrc = u16::from_be_bytes([
                                 sec_bytes[sector_size - 2],
@@ -1066,7 +1008,7 @@ impl HidppDevice {
 
                     // Auto-save immutable factory backup once per unit_id ONLY when all sectors passed CRC16
                     let all_crc_ok = crc_ok
-                        && !raw_profiles_for_backup.is_empty()
+                        && raw_profiles_for_backup.len() == count as usize
                         && snap.sector_crcs.iter().all(|(_, _, ok)| *ok);
                     if !snap.unit_id.is_empty() && all_crc_ok {
                         if let Ok(bpath) = config::save_factory_backup_once(
@@ -1095,12 +1037,11 @@ impl HidppDevice {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum HwCommand {
     RefreshAll,
     PollBattery,
     ReconcileConnection,
-    SetLanguage(Language),
     SwitchProfile(u8),
     SetActiveDpiStage(u8),
     QuickSetPollingRate(u8),
@@ -1177,7 +1118,7 @@ pub struct HardwareWorker {
 }
 
 impl HardwareWorker {
-    pub fn spawn<F>(initial_lang: Language, on_event: F) -> Self
+    pub fn spawn<F>(on_event: F) -> Self
     where
         F: Fn(HwEvent) + Send + 'static,
     {
@@ -1186,7 +1127,7 @@ impl HardwareWorker {
         let worker_wake = Arc::clone(&wake_event);
         let join_handle = thread::Builder::new()
             .name("logilite-hw-worker".into())
-            .spawn(move || worker_loop(rx, worker_wake, initial_lang, on_event))
+            .spawn(move || worker_loop(rx, worker_wake, on_event))
             .expect("spawn hardware worker");
         Self {
             tx,
@@ -1209,6 +1150,36 @@ impl HardwareWorker {
     }
 }
 
+const CHARGING_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+fn skip_unsupported<T>(result: Result<T, HidppError>) -> Result<Option<T>, HidppError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(HidppError::ProtocolError(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn legacy_rate_idx(interval_ms: u8) -> u8 {
+    match interval_ms {
+        8 => 0,
+        4 => 1,
+        2 => 2,
+        _ => 3,
+    }
+}
+
+fn cache_saved_profile(profiles: &mut Vec<OnboardProfile>, sector: u16, bytes: &[u8]) {
+    let slot = sector as u8;
+    if let Ok(saved) = OnboardProfile::from_bytes(slot, bytes.to_vec()) {
+        match profiles.iter_mut().find(|p| p.slot == slot) {
+            Some(cached) => *cached = saved,
+            None => profiles.push(saved),
+        }
+    }
+}
+
 fn next_poll_interval(has_device: bool, snap: &DeviceSnapshot, offline_streak: u32) -> Duration {
     if !has_device {
         return if offline_streak < 3 {
@@ -1225,31 +1196,26 @@ fn next_poll_interval(has_device: bool, snap: &DeviceSnapshot, offline_streak: u
         };
     }
     if snap.battery.is_some_and(|b| b.charging.is_charging()) {
-        Duration::from_secs(15)
+        CHARGING_POLL_INTERVAL
     } else {
-        Duration::from_secs(30)
+        IDLE_POLL_INTERVAL
     }
 }
 
-fn worker_loop<F>(
-    rx: Receiver<HwCommand>,
-    wake_event: Arc<WinEvent>,
-    initial_lang: Language,
-    on_event: F,
-) where
+fn worker_loop<F>(rx: Receiver<HwCommand>, wake_event: Arc<WinEvent>, on_event: F)
+where
     F: Fn(HwEvent) + Send + 'static,
 {
-    let mut lang = initial_lang;
     let mut device: Option<HidppDevice> = None;
     // Standby receiver handle used while mouse is asleep on boot so we catch 0x1D4B/0x41 wakeups
     // in < 1 ms at 0% CPU instead of waiting for the next poll interval.
     let mut standby_receiver: Option<HidTransport> = None;
-    let mut last_snap = DeviceSnapshot::default_for_lang(initial_lang);
+    let mut last_snap = DeviceSnapshot::default();
     let mut last_poll = Instant::now();
     let mut offline_streak = 0u32;
 
     // Initial connection attempt on startup
-    do_refresh(&mut device, &mut last_snap, lang, &on_event, false);
+    do_refresh(&mut device, &mut last_snap, &on_event, false);
     if device.is_none() || last_snap.is_sleeping {
         offline_streak = 1;
     }
@@ -1259,46 +1225,34 @@ fn worker_loop<F>(
         loop {
             match rx.try_recv() {
                 Ok(HwCommand::Shutdown) => break 'main,
-                Ok(HwCommand::SetLanguage(new_lang)) => {
-                    lang = new_lang;
-                    if !last_snap.connected && last_snap.raw_name.is_empty() {
-                        last_snap.display_name = if last_snap.is_sleeping {
-                            lang.pick("Chuột Logitech đang ngủ", "Logitech Mouse (Sleeping)")
-                                .into()
-                        } else {
-                            lang.pick("Chưa kết nối chuột Logitech", "No Logitech mouse connected")
-                                .into()
-                        };
-                    }
-                }
                 Ok(cmd) => {
                     standby_receiver = None;
                     handle_command(
                         cmd,
-                        lang,
                         &mut device,
                         &mut last_snap,
                         &mut last_poll,
                         &mut offline_streak,
                         &on_event,
                     );
-                    if let Some(dev) = device.as_mut() {
-                        let queued = dev.take_pending_notifications();
-                        for notif in queued {
-                            apply_notification(
-                                notif,
-                                lang,
-                                &mut device,
-                                &mut last_snap,
-                                &mut offline_streak,
-                                &on_event,
-                            );
-                        }
-                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => break 'main,
             }
+        }
+
+        let queued = device
+            .as_mut()
+            .map(|dev| dev.take_pending_notifications())
+            .unwrap_or_default();
+        for notif in queued {
+            apply_notification(
+                notif,
+                &mut device,
+                &mut last_snap,
+                &mut offline_streak,
+                &on_event,
+            );
         }
 
         // 2. Compute time remaining until next adaptive battery/connection check.
@@ -1306,17 +1260,11 @@ fn worker_loop<F>(
         let elapsed = last_poll.elapsed();
         if elapsed >= poll_interval {
             standby_receiver = None;
-            do_poll_battery(
-                lang,
-                &mut device,
-                &mut last_snap,
-                &mut offline_streak,
-                &on_event,
-            );
+            do_poll_battery(&mut device, &mut last_snap, &mut offline_streak, &on_event);
             last_poll = Instant::now();
             continue;
         }
-        let wait_ms = (poll_interval - elapsed).as_millis().clamp(50, 30_000) as u32;
+        let wait_ms = (poll_interval - elapsed).as_millis().clamp(50, 60_000) as u32;
 
         // 3. Sleep at 0% CPU listening simultaneously for commands AND live HID++ push reports.
         if let Some(dev) = device.as_ref() {
@@ -1331,7 +1279,6 @@ fn worker_loop<F>(
                         );
                         apply_notification(
                             notif,
-                            lang,
                             &mut device,
                             &mut last_snap,
                             &mut offline_streak,
@@ -1351,7 +1298,6 @@ fn worker_loop<F>(
                         );
                         apply_notification(
                             notif,
-                            lang,
                             &mut device,
                             &mut last_snap,
                             &mut offline_streak,
@@ -1363,13 +1309,7 @@ fn worker_loop<F>(
                     }
                 }
                 WaitOutcome::Timeout => {
-                    do_poll_battery(
-                        lang,
-                        &mut device,
-                        &mut last_snap,
-                        &mut offline_streak,
-                        &on_event,
-                    );
+                    do_poll_battery(&mut device, &mut last_snap, &mut offline_streak, &on_event);
                     last_poll = Instant::now();
                 }
                 WaitOutcome::IoError(_) => {
@@ -1377,7 +1317,6 @@ fn worker_loop<F>(
                     device = None;
                     thread::sleep(Duration::from_millis(250));
                     do_reconcile_connection(
-                        lang,
                         &mut device,
                         &mut last_snap,
                         &mut offline_streak,
@@ -1387,8 +1326,6 @@ fn worker_loop<F>(
                 }
             }
         } else {
-            // If a wireless receiver is plugged in while the mouse is asleep, hold a standby
-            // overlapped read handle so moving the mouse wakes LogiLite in < 1 ms.
             if standby_receiver.is_none() {
                 if let Some(cand) = HidTransport::enumerate_logitech_long_channels()
                     .into_iter()
@@ -1402,10 +1339,8 @@ fn worker_loop<F>(
                     WaitOutcome::CommandReady => continue,
                     WaitOutcome::CommandAndReport(_) | WaitOutcome::Report(_) => {
                         standby_receiver = None;
-                        // Give wireless RF handshake a brief moment to settle, then sync.
                         thread::sleep(Duration::from_millis(80));
                         do_reconcile_connection(
-                            lang,
                             &mut device,
                             &mut last_snap,
                             &mut offline_streak,
@@ -1416,7 +1351,6 @@ fn worker_loop<F>(
                     WaitOutcome::Timeout => {
                         standby_receiver = None;
                         do_poll_battery(
-                            lang,
                             &mut device,
                             &mut last_snap,
                             &mut offline_streak,
@@ -1427,7 +1361,6 @@ fn worker_loop<F>(
                     WaitOutcome::IoError(_) => {
                         standby_receiver = None;
                         do_reconcile_connection(
-                            lang,
                             &mut device,
                             &mut last_snap,
                             &mut offline_streak,
@@ -1440,7 +1373,6 @@ fn worker_loop<F>(
                 let wait = unsafe { WaitForSingleObject(wake_event.raw(), wait_ms) };
                 if wait == win32::WAIT_TIMEOUT {
                     do_reconcile_connection(
-                        lang,
                         &mut device,
                         &mut last_snap,
                         &mut offline_streak,
@@ -1469,17 +1401,74 @@ fn apply_quick_polling_rate(prof: &mut OnboardProfile, rate_idx: u8, is_wired: b
     }
 }
 
-fn sleeping_msg(lang: Language) -> String {
-    lang.pick(
-        "Chuột chưa kết nối hoặc đang ngủ — di chuyển chuột để đánh thức",
-        "Mouse is disconnected or asleep — move the mouse to wake it up",
-    )
-    .into()
+fn sleeping_msg() -> String {
+    "Chuột chưa kết nối hoặc đang ngủ — di chuyển chuột để đánh thức".into()
+}
+
+fn handle_mouse_cmd_err<F>(
+    e: &HidppError,
+    device: &mut Option<HidppDevice>,
+    last_snap: &mut DeviceSnapshot,
+    on_event: &F,
+) where
+    F: Fn(HwEvent),
+{
+    match e {
+        HidppError::DeviceSleeping | HidppError::Timeout => {
+            last_snap.is_sleeping = true;
+            on_event(HwEvent::BatteryUpdated {
+                battery: last_snap.battery,
+                is_sleeping: true,
+                is_wired: last_snap.is_wired,
+                connected: last_snap.connected,
+            });
+        }
+        HidppError::IoError(_) => {
+            *device = None;
+        }
+        _ => {}
+    }
+}
+
+fn ensure_writable_mouse_ready<F>(
+    device: &mut Option<HidppDevice>,
+    last_snap: &mut DeviceSnapshot,
+    need_unit_id: bool,
+    on_event: &F,
+) -> bool
+where
+    F: Fn(HwEvent),
+{
+    ensure_connected(device);
+    if device.is_none() {
+        on_event(HwEvent::Toast {
+            is_error: true,
+            message: sleeping_msg(),
+        });
+        return false;
+    }
+    if last_snap.onboard_desc.is_none() || (need_unit_id && last_snap.unit_id.is_empty()) {
+        do_refresh_in_place(device, last_snap, on_event);
+        if device.is_none() {
+            on_event(HwEvent::Toast {
+                is_error: true,
+                message: sleeping_msg(),
+            });
+            return false;
+        }
+    }
+    if let Err(msg) = check_writable_profile_format(last_snap) {
+        on_event(HwEvent::Toast {
+            is_error: true,
+            message: msg,
+        });
+        return false;
+    }
+    true
 }
 
 fn handle_command<F>(
     cmd: HwCommand,
-    lang: Language,
     device: &mut Option<HidppDevice>,
     last_snap: &mut DeviceSnapshot,
     last_poll: &mut Instant,
@@ -1489,9 +1478,9 @@ fn handle_command<F>(
     F: Fn(HwEvent),
 {
     match cmd {
-        HwCommand::Shutdown | HwCommand::SetLanguage(_) => {}
+        HwCommand::Shutdown => {}
         HwCommand::RefreshAll => {
-            do_refresh(device, last_snap, lang, on_event, true);
+            do_refresh(device, last_snap, on_event, true);
             *offline_streak = if device.is_some() && !last_snap.is_sleeping {
                 0
             } else {
@@ -1500,11 +1489,11 @@ fn handle_command<F>(
             *last_poll = Instant::now();
         }
         HwCommand::PollBattery => {
-            do_poll_battery(lang, device, last_snap, offline_streak, on_event);
+            do_poll_battery(device, last_snap, offline_streak, on_event);
             *last_poll = Instant::now();
         }
         HwCommand::ReconcileConnection => {
-            do_reconcile_connection(lang, device, last_snap, offline_streak, on_event);
+            do_reconcile_connection(device, last_snap, offline_streak, on_event);
             *last_poll = Instant::now();
         }
         HwCommand::SwitchProfile(slot) => {
@@ -1523,46 +1512,27 @@ fn handle_command<F>(
                         if let Ok(dpi_i) = dev.get_current_dpi_index() {
                             last_snap.active_dpi_idx = dpi_i;
                         }
-                        let (_, _, live_rr) = dev.read_report_rate_info();
-                        last_snap.live_report_rate_idx = live_rr;
+                        if let Some(live_rr) = dev.read_live_report_rate() {
+                            last_snap.live_report_rate_idx = live_rr;
+                        }
                         on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
                         on_event(HwEvent::Toast {
                             is_error: false,
-                            message: match lang {
-                                Language::Vi => {
-                                    format!("Đã chuyển sang Cấu hình {} trên chuột", slot)
-                                }
-                                Language::En => format!("Switched mouse to Profile {}", slot),
-                            },
+                            message: format!("Đã chuyển sang Cấu hình {} trên chuột", slot),
                         });
                     }
                     Err(e) => {
-                        if matches!(e, HidppError::DeviceSleeping | HidppError::Timeout) {
-                            last_snap.is_sleeping = true;
-                        } else if matches!(e, HidppError::IoError(_)) {
-                            *device = None;
-                        }
+                        handle_mouse_cmd_err(&e, device, last_snap, on_event);
                         on_event(HwEvent::Toast {
                             is_error: true,
-                            message: match lang {
-                                Language::Vi => {
-                                    format!("Không đổi được Cấu hình {}: {}", slot, e.message(lang))
-                                }
-                                Language::En => {
-                                    format!(
-                                        "Failed to switch to Profile {}: {}",
-                                        slot,
-                                        e.message(lang)
-                                    )
-                                }
-                            },
+                            message: format!("Không đổi được Cấu hình {}: {}", slot, e.message()),
                         });
                     }
                 }
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
             on_event(HwEvent::Busy(false));
@@ -1578,97 +1548,67 @@ fn handle_command<F>(
                         on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
                         on_event(HwEvent::Toast {
                             is_error: false,
-                            message: match lang {
-                                Language::Vi => format!("Đã kích hoạt Mức DPI {}", idx + 1),
-                                Language::En => format!("Activated DPI Stage {}", idx + 1),
-                            },
+                            message: format!("Đã kích hoạt Mức DPI {}", idx + 1),
                         });
                     }
                     Err(e) => {
-                        if matches!(e, HidppError::DeviceSleeping | HidppError::Timeout) {
-                            last_snap.is_sleeping = true;
-                        } else if matches!(e, HidppError::IoError(_)) {
-                            *device = None;
-                        }
+                        handle_mouse_cmd_err(&e, device, last_snap, on_event);
                         on_event(HwEvent::Toast {
                             is_error: true,
-                            message: match lang {
-                                Language::Vi => {
-                                    format!("Không đổi được mức DPI: {}", e.message(lang))
-                                }
-                                Language::En => {
-                                    format!("Failed to change DPI stage: {}", e.message(lang))
-                                }
-                            },
+                            message: format!("Không đổi được mức DPI: {}", e.message()),
                         });
                     }
                 }
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
         }
         HwCommand::QuickSetPollingRate(rate_idx) => {
             on_event(HwEvent::Busy(true));
-            if let Err(msg) = check_writable_profile_format_lang(last_snap, lang) {
-                on_event(HwEvent::Toast {
-                    is_error: true,
-                    message: msg,
-                });
+            if !ensure_writable_mouse_ready(device, last_snap, false, on_event) {
                 on_event(HwEvent::Busy(false));
                 return;
             }
-            ensure_connected(device);
             if let Some(dev) = device.as_mut() {
                 let slot = last_snap.active_profile_slot.clamp(1, 5);
                 if let Some(prof) = last_snap.profiles.iter().find(|p| p.slot == slot).cloned() {
                     let mut updated = prof;
                     let applied_idx =
                         apply_quick_polling_rate(&mut updated, rate_idx, !dev.is_receiver());
-                    match updated.to_sector_bytes_lang(&last_snap.dpi_ranges, lang) {
+                    match updated.to_sector_bytes(&last_snap.dpi_ranges) {
                         Ok(bytes) => {
                             let res = dev
                                 .set_onboard_mode(true)
-                                .and_then(|_| {
-                                    dev.write_sector_verified_lang(slot as u16, &bytes, lang)
-                                })
+                                .and_then(|_| dev.write_sector_verified(slot as u16, &bytes))
                                 .and_then(|_| dev.set_current_profile(slot));
                             match res {
                                 Ok(_) => {
-                                    do_refresh_in_place(device, last_snap, lang, on_event);
-                                    let hz = crate::profile::report_rate_hz(applied_idx);
+                                    cache_saved_profile(
+                                        &mut last_snap.profiles,
+                                        slot as u16,
+                                        &bytes,
+                                    );
+                                    do_refresh_in_place(device, last_snap, on_event);
+                                    let hz = crate::mouse::profile::report_rate_hz(applied_idx);
                                     on_event(HwEvent::Toast {
                                         is_error: false,
-                                        message: match lang {
-                                            Language::Vi => format!(
-                                                "Đã áp dụng Tần số gửi tín hiệu {} Hz cho Cấu hình {}",
-                                                hz, slot
-                                            ),
-                                            Language::En => format!(
-                                                "Applied {} Hz Polling Rate to Profile {}",
-                                                hz, slot
-                                            ),
-                                        },
+                                        message: format!(
+                                            "Đã áp dụng Tần số gửi tín hiệu {} Hz cho Cấu hình {}",
+                                            hz, slot
+                                        ),
                                     });
                                 }
                                 Err(e) => {
-                                    if matches!(e, HidppError::IoError(_)) {
-                                        *device = None;
-                                    }
+                                    handle_mouse_cmd_err(&e, device, last_snap, on_event);
                                     on_event(HwEvent::Toast {
                                         is_error: true,
-                                        message: match lang {
-                                            Language::Vi => format!(
-                                                "Không lưu được tần số gửi tín hiệu: {}",
-                                                e.message(lang)
-                                            ),
-                                            Language::En => format!(
-                                                "Failed to save polling rate: {}",
-                                                e.message(lang)
-                                            ),
-                                        },
+                                        message: format!(
+                                            "Không lưu được tần số gửi tín hiệu: {}",
+                                            e.message()
+                                        ),
                                     });
                                 }
                             }
@@ -1678,11 +1618,17 @@ fn handle_command<F>(
                             message: msg,
                         }),
                     }
+                } else {
+                    on_event(HwEvent::Toast {
+                        is_error: true,
+                        message: "Chưa đồng bộ được cấu hình chuột — nhấn Đọc lại rồi thử lại"
+                            .into(),
+                    });
                 }
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
             on_event(HwEvent::Busy(false));
@@ -1698,41 +1644,24 @@ fn handle_command<F>(
                         on_event(HwEvent::Toast {
                             is_error: false,
                             message: if onboard {
-                                lang.pick(
-                                    "Đã bật bộ nhớ tích hợp — chuột tự nhớ cài đặt không cần mở ứng dụng",
-                                    "Onboard Memory enabled — mouse retains settings without running the app",
-                                )
-                                .into()
+                                "Đã bật bộ nhớ tích hợp — chuột tự nhớ cài đặt không cần mở ứng dụng".into()
                             } else {
-                                lang.pick(
-                                    "Đã chuyển sang chế độ điều khiển từ phần mềm",
-                                    "Switched to Software Control mode",
-                                )
-                                .into()
+                                "Đã chuyển sang chế độ điều khiển từ phần mềm".into()
                             },
                         });
                     }
                     Err(e) => {
-                        if matches!(e, HidppError::IoError(_)) {
-                            *device = None;
-                        }
+                        handle_mouse_cmd_err(&e, device, last_snap, on_event);
                         on_event(HwEvent::Toast {
                             is_error: true,
-                            message: match lang {
-                                Language::Vi => {
-                                    format!("Không đổi được chế độ bộ nhớ: {}", e.message(lang))
-                                }
-                                Language::En => {
-                                    format!("Failed to change memory mode: {}", e.message(lang))
-                                }
-                            },
+                            message: format!("Không đổi được chế độ bộ nhớ: {}", e.message()),
                         });
                     }
                 }
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
             on_event(HwEvent::Busy(false));
@@ -1741,7 +1670,7 @@ fn handle_command<F>(
             on_event(HwEvent::Busy(true));
             ensure_connected(device);
             if let Some(dev) = device.as_mut() {
-                match dev.set_surface_mode_lang(mode, lang) {
+                match dev.set_surface_mode(mode) {
                     Ok((verified, raw_status)) => {
                         last_snap.surface_mode = Some(verified);
                         if last_snap.lightforce_mode.is_some() {
@@ -1752,38 +1681,24 @@ fn handle_command<F>(
                         on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
                         on_event(HwEvent::Toast {
                             is_error: false,
-                            message: match lang {
-                                Language::Vi => format!(
-                                    "Đã đổi Chế độ bề mặt di chuột sang: {}",
-                                    verified.label(lang)
-                                ),
-                                Language::En => {
-                                    format!("Gaming Surface Mode set to: {}", verified.label(lang))
-                                }
-                            },
+                            message: format!(
+                                "Đã đổi Chế độ bề mặt di chuột sang: {}",
+                                verified.label()
+                            ),
                         });
                     }
                     Err(e) => {
-                        if matches!(e, HidppError::IoError(_)) {
-                            *device = None;
-                        }
+                        handle_mouse_cmd_err(&e, device, last_snap, on_event);
                         on_event(HwEvent::Toast {
                             is_error: true,
-                            message: match lang {
-                                Language::Vi => {
-                                    format!("Không đổi được chế độ bề mặt: {}", e.message(lang))
-                                }
-                                Language::En => {
-                                    format!("Failed to set surface mode: {}", e.message(lang))
-                                }
-                            },
+                            message: format!("Không đổi được chế độ bề mặt: {}", e.message()),
                         });
                     }
                 }
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
             on_event(HwEvent::Busy(false));
@@ -1792,7 +1707,7 @@ fn handle_command<F>(
             on_event(HwEvent::Busy(true));
             ensure_connected(device);
             if let Some(dev) = device.as_mut() {
-                match dev.set_lightforce_mode_lang(mode, lang) {
+                match dev.set_lightforce_mode(mode) {
                     Ok((verified, raw_status)) => {
                         last_snap.lightforce_mode = Some(verified);
                         if last_snap.surface_mode.is_some() {
@@ -1802,39 +1717,24 @@ fn handle_command<F>(
                         on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
                         on_event(HwEvent::Toast {
                             is_error: false,
-                            message: match lang {
-                                Language::Vi => format!(
-                                    "Đã chuyển công tắc LIGHTFORCE sang: {}",
-                                    verified.label(lang)
-                                ),
-                                Language::En => format!(
-                                    "LIGHTFORCE Switch Mode set to: {}",
-                                    verified.label(lang)
-                                ),
-                            },
+                            message: format!(
+                                "Đã chuyển công tắc LIGHTFORCE sang: {}",
+                                verified.label()
+                            ),
                         });
                     }
                     Err(e) => {
-                        if matches!(e, HidppError::IoError(_)) {
-                            *device = None;
-                        }
+                        handle_mouse_cmd_err(&e, device, last_snap, on_event);
                         on_event(HwEvent::Toast {
                             is_error: true,
-                            message: match lang {
-                                Language::Vi => {
-                                    format!("Không đổi được chế độ LIGHTFORCE: {}", e.message(lang))
-                                }
-                                Language::En => {
-                                    format!("Failed to set LIGHTFORCE mode: {}", e.message(lang))
-                                }
-                            },
+                            message: format!("Không đổi được chế độ LIGHTFORCE: {}", e.message()),
                         });
                     }
                 }
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
             on_event(HwEvent::Busy(false));
@@ -1847,15 +1747,9 @@ fn handle_command<F>(
                     Ok(readback) => {
                         last_snap.live_bhop_timeout_ms = readback;
                         on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
-                        let msg = match (readback, lang) {
-                            (Some(ms), Language::Vi) => {
-                                format!("Đã bật Chống cuộn nhầm ({} ms)", ms)
-                            }
-                            (Some(ms), Language::En) => {
-                                format!("Enabled BHOP Scroll Filter ({} ms)", ms)
-                            }
-                            (None, Language::Vi) => "Đã tắt Chống cuộn nhầm con lăn".into(),
-                            (None, Language::En) => "Disabled BHOP Scroll Filter".into(),
+                        let msg = match readback {
+                            Some(ms) => format!("Đã bật Chống cuộn nhầm ({} ms)", ms),
+                            None => "Đã tắt Chống cuộn nhầm con lăn".into(),
                         };
                         on_event(HwEvent::Toast {
                             is_error: false,
@@ -1863,26 +1757,17 @@ fn handle_command<F>(
                         });
                     }
                     Err(e) => {
-                        if matches!(e, HidppError::IoError(_)) {
-                            *device = None;
-                        }
+                        handle_mouse_cmd_err(&e, device, last_snap, on_event);
                         on_event(HwEvent::Toast {
                             is_error: true,
-                            message: match lang {
-                                Language::Vi => {
-                                    format!("Không cập nhật được bộ lọc cuộn: {}", e.message(lang))
-                                }
-                                Language::En => {
-                                    format!("Failed to update scroll filter: {}", e.message(lang))
-                                }
-                            },
+                            message: format!("Không cập nhật được bộ lọc cuộn: {}", e.message()),
                         });
                     }
                 }
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
             on_event(HwEvent::Busy(false));
@@ -1894,28 +1779,19 @@ fn handle_command<F>(
             active_dpi_idx,
         } => {
             on_event(HwEvent::Busy(true));
-            if let Err(msg) = check_writable_profile_format_lang(last_snap, lang) {
-                on_event(HwEvent::Toast {
-                    is_error: true,
-                    message: msg,
-                });
+            if !ensure_writable_mouse_ready(device, last_snap, false, on_event) {
                 on_event(HwEvent::Busy(false));
                 return;
             }
-            ensure_connected(device);
-            let mut clear_device = false;
+            let mut deferred_err: Option<HidppError> = None;
             if let Some(dev) = device.as_mut() {
-                // Validate all profiles before touching device memory.
                 let mut encoded: Vec<(u16, Vec<u8>)> = Vec::new();
                 let mut err_msg = None;
                 for p in &profiles {
-                    match p.to_sector_bytes_lang(&last_snap.dpi_ranges, lang) {
+                    match p.to_sector_bytes(&last_snap.dpi_ranges) {
                         Ok(bytes) => encoded.push((p.slot as u16, bytes)),
                         Err(e) => {
-                            err_msg = Some(match lang {
-                                Language::Vi => format!("Cấu hình {}: {}", p.slot, e),
-                                Language::En => format!("Profile {}: {}", p.slot, e),
-                            });
+                            err_msg = Some(format!("Cấu hình {}: {}", p.slot, e));
                             break;
                         }
                     }
@@ -1931,44 +1807,29 @@ fn handle_command<F>(
                     let mut write_err: Option<String> = None;
 
                     if let Err(e) = dev.set_onboard_mode(true) {
-                        if matches!(e, HidppError::IoError(_)) {
-                            clear_device = true;
-                        }
-                        write_err = Some(match lang {
-                            Language::Vi => format!(
-                                "Không bật được bộ nhớ tích hợp trên chuột: {}",
-                                e.message(lang)
-                            ),
-                            Language::En => {
-                                format!("Failed to enable onboard memory mode: {}", e.message(lang))
-                            }
-                        });
+                        write_err = Some(format!(
+                            "Không bật được bộ nhớ tích hợp trên chuột: {}",
+                            e.message()
+                        ));
+                        deferred_err = Some(e);
                     }
 
                     if write_err.is_none() {
                         for (sec_id, bytes) in &encoded {
-                            match dev.write_sector_verified_lang(*sec_id, bytes, lang) {
+                            match dev.write_sector_verified(*sec_id, bytes) {
                                 Ok(did_write) => {
                                     if did_write {
                                         written_count += 1;
                                     }
+                                    cache_saved_profile(&mut last_snap.profiles, *sec_id, bytes);
                                 }
                                 Err(e) => {
-                                    if matches!(e, HidppError::IoError(_)) {
-                                        clear_device = true;
-                                    }
-                                    write_err = Some(match lang {
-                                        Language::Vi => format!(
-                                            "Không lưu được Cấu hình {}: {}",
-                                            sec_id,
-                                            e.message(lang)
-                                        ),
-                                        Language::En => format!(
-                                            "Failed to save Profile {}: {}",
-                                            sec_id,
-                                            e.message(lang)
-                                        ),
-                                    });
+                                    write_err = Some(format!(
+                                        "Không lưu được Cấu hình {}: {}",
+                                        sec_id,
+                                        e.message()
+                                    ));
+                                    deferred_err = Some(e);
                                     break;
                                 }
                             }
@@ -1977,26 +1838,18 @@ fn handle_command<F>(
 
                     if write_err.is_none() {
                         let dir_bytes = directory.to_sector_bytes();
-                        match dev.write_sector_verified_lang(0x0000, &dir_bytes, lang) {
+                        match dev.write_sector_verified(0x0000, &dir_bytes) {
                             Ok(did_write) => {
                                 if did_write {
                                     written_count += 1;
                                 }
                             }
                             Err(e) => {
-                                if matches!(e, HidppError::IoError(_)) {
-                                    clear_device = true;
-                                }
-                                write_err = Some(match lang {
-                                    Language::Vi => format!(
-                                        "Không lưu được danh sách Cấu hình: {}",
-                                        e.message(lang)
-                                    ),
-                                    Language::En => format!(
-                                        "Failed to save Profile directory: {}",
-                                        e.message(lang)
-                                    ),
-                                });
+                                write_err = Some(format!(
+                                    "Không lưu được danh sách Cấu hình: {}",
+                                    e.message()
+                                ));
+                                deferred_err = Some(e);
                             }
                         }
                     }
@@ -2011,21 +1864,14 @@ fn handle_command<F>(
                         );
                         let _ = dev.set_current_profile(target_slot);
                         let _ = dev.set_current_dpi_index(mapped_dpi_idx);
-                        do_refresh_in_place(device, last_snap, lang, on_event);
+                        do_refresh_in_place(device, last_snap, on_event);
                         on_event(HwEvent::Toast {
                             is_error: false,
                             message: if written_count > 0 {
-                                lang.pick(
-                                    "Đã lưu cấu hình vào bộ nhớ chuột thành công!",
-                                    "Profiles saved and verified in mouse onboard memory!",
-                                )
-                                .into()
+                                "Đã lưu cấu hình vào bộ nhớ chuột thành công!".into()
                             } else {
-                                lang.pick(
-                                    "Cấu hình trên chuột đã được đồng bộ sẵn — không có thay đổi mới.",
-                                    "Mouse memory is already up to date — no changes written.",
-                                )
-                                .into()
+                                "Cấu hình trên chuột đã được đồng bộ sẵn — không có thay đổi mới."
+                                    .into()
                             },
                         });
                     } else if let Some(msg) = write_err {
@@ -2038,69 +1884,45 @@ fn handle_command<F>(
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
-            if clear_device {
-                *device = None;
+            if let Some(e) = deferred_err {
+                handle_mouse_cmd_err(&e, device, last_snap, on_event);
             }
             on_event(HwEvent::Busy(false));
         }
         HwCommand::RestoreFactoryAll => {
             on_event(HwEvent::Busy(true));
-            if let Err(msg) = check_writable_profile_format_lang(last_snap, lang) {
-                on_event(HwEvent::Toast {
-                    is_error: true,
-                    message: msg,
-                });
+            if !ensure_writable_mouse_ready(device, last_snap, true, on_event) {
                 on_event(HwEvent::Busy(false));
                 return;
             }
-            ensure_connected(device);
-            let mut clear_device = false;
+            let mut deferred_err: Option<HidppError> = None;
             if let Some(dev) = device.as_mut() {
-                match config::load_factory_backup_lang(&last_snap.unit_id, lang) {
-                    Ok(backup) => match validate_factory_backup_lang(&backup, lang) {
+                match config::load_factory_backup(&last_snap.unit_id) {
+                    Ok(backup) => match validate_factory_backup(&backup) {
                         Ok(valid) => {
                             let mut err = None;
-                            // Write profile sectors BEFORE directory 0x0000 so directory never enables an incomplete sector.
                             for (sec_id, b) in &valid.profiles {
-                                if let Err(e) = dev.write_sector_verified_lang(*sec_id, b, lang) {
-                                    if matches!(e, HidppError::IoError(_)) {
-                                        clear_device = true;
-                                    }
-                                    err = Some(match lang {
-                                        Language::Vi => format!(
-                                            "Không khôi phục được Cấu hình {}: {}",
-                                            sec_id,
-                                            e.message(lang)
-                                        ),
-                                        Language::En => format!(
-                                            "Failed to restore Profile {}: {}",
-                                            sec_id,
-                                            e.message(lang)
-                                        ),
-                                    });
+                                if let Err(e) = dev.write_sector_verified(*sec_id, b) {
+                                    err = Some(format!(
+                                        "Không khôi phục được Cấu hình {}: {}",
+                                        sec_id,
+                                        e.message()
+                                    ));
+                                    deferred_err = Some(e);
                                     break;
                                 }
                             }
                             if err.is_none() {
-                                if let Err(e) =
-                                    dev.write_sector_verified_lang(0x0000, &valid.dir_bytes, lang)
+                                if let Err(e) = dev.write_sector_verified(0x0000, &valid.dir_bytes)
                                 {
-                                    if matches!(e, HidppError::IoError(_)) {
-                                        clear_device = true;
-                                    }
-                                    err = Some(match lang {
-                                        Language::Vi => format!(
-                                            "Không khôi phục được danh sách Cấu hình: {}",
-                                            e.message(lang)
-                                        ),
-                                        Language::En => format!(
-                                            "Failed to restore profile directory: {}",
-                                            e.message(lang)
-                                        ),
-                                    });
+                                    err = Some(format!(
+                                        "Không khôi phục được danh sách Cấu hình: {}",
+                                        e.message()
+                                    ));
+                                    deferred_err = Some(e);
                                 }
                             }
                             if let Some(msg) = err {
@@ -2119,15 +1941,12 @@ fn handle_command<F>(
                                 let _ = dev.set_onboard_mode(true);
                                 let _ = dev.set_current_profile(1);
                                 let _ = dev.set_current_dpi_index(p1_dpi_idx);
-                                do_refresh_in_place(device, last_snap, lang, on_event);
+                                do_refresh_in_place(device, last_snap, on_event);
                                 on_event(HwEvent::Toast {
                                     is_error: false,
-                                    message: lang
-                                        .pick(
-                                            "Đã khôi phục toàn bộ cài đặt mặc định từ bản sao lưu ban đầu!",
-                                            "Restored all factory settings from the initial backup!",
-                                        )
-                                        .into(),
+                                    message:
+                                        "Đã khôi phục toàn bộ cài đặt mặc định từ bản sao lưu ban đầu!"
+                                            .into(),
                                 });
                             }
                         }
@@ -2144,11 +1963,11 @@ fn handle_command<F>(
             } else {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: sleeping_msg(lang),
+                    message: sleeping_msg(),
                 });
             }
-            if clear_device {
-                *device = None;
+            if let Some(e) = deferred_err {
+                handle_mouse_cmd_err(&e, device, last_snap, on_event);
             }
             on_event(HwEvent::Busy(false));
         }
@@ -2157,7 +1976,6 @@ fn handle_command<F>(
 
 fn apply_notification<F>(
     notif: HidppNotification,
-    lang: Language,
     device: &mut Option<HidppDevice>,
     last_snap: &mut DeviceSnapshot,
     offline_streak: &mut u32,
@@ -2190,10 +2008,9 @@ fn apply_notification<F>(
             sync_light_after_wake(device, last_snap, on_event);
         }
         HidppNotification::LinkDisconnected => {
-            // Check immediately whether the mouse switched onto a wired USB-C cable!
             let candidates = HidTransport::enumerate_logitech_long_channels();
             if candidates.iter().any(|c| !c.is_receiver) {
-                do_refresh(device, last_snap, lang, on_event, false);
+                do_refresh(device, last_snap, on_event, false);
                 *offline_streak = 0;
                 return;
             }
@@ -2215,8 +2032,9 @@ fn apply_notification<F>(
                 if let Ok(dpi_idx) = dev.get_current_dpi_index() {
                     last_snap.active_dpi_idx = dpi_idx;
                 }
-                let (_, _, live_rr) = dev.read_report_rate_info();
-                last_snap.live_report_rate_idx = live_rr;
+                if let Some(live_rr) = dev.read_live_report_rate() {
+                    last_snap.live_report_rate_idx = live_rr;
+                }
             }
             on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
         }
@@ -2255,8 +2073,9 @@ fn sync_light_after_wake<F>(
         if let Ok(dpi_idx) = dev.get_current_dpi_index() {
             last_snap.active_dpi_idx = dpi_idx;
         }
-        let (_, _, live_rr) = dev.read_report_rate_info();
-        last_snap.live_report_rate_idx = live_rr;
+        if let Some(live_rr) = dev.read_live_report_rate() {
+            last_snap.live_report_rate_idx = live_rr;
+        }
         on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
     }
 }
@@ -2294,7 +2113,6 @@ fn resolve_save_target_slot_and_dpi(
 fn do_refresh_in_place<F>(
     device: &mut Option<HidppDevice>,
     last_snap: &mut DeviceSnapshot,
-    lang: Language,
     on_event: &F,
 ) where
     F: Fn(HwEvent),
@@ -2306,7 +2124,7 @@ fn do_refresh_in_place<F>(
             return;
         }
     }
-    do_refresh(device, last_snap, lang, on_event, false);
+    do_refresh_opts(device, last_snap, on_event, false, false);
 }
 
 struct ValidatedBackup {
@@ -2315,33 +2133,34 @@ struct ValidatedBackup {
 }
 
 /// Decodes and CRC16-verifies every sector in a factory backup BEFORE touching device flash.
-fn validate_factory_backup_lang(
-    backup: &config::FactoryBackup,
-    lang: Language,
-) -> Result<ValidatedBackup, String> {
-    let dir_bytes = config::decode_hex(&backup.directory_hex).map_err(|e| match lang {
-        Language::Vi => format!("Bản sao lưu gốc bị lỗi danh mục: {}", e),
-        Language::En => format!("Factory backup directory is corrupt: {}", e),
-    })?;
+fn validate_factory_backup(backup: &config::FactoryBackup) -> Result<ValidatedBackup, String> {
+    let dir_bytes = config::decode_hex(&backup.directory_hex)
+        .map_err(|e| format!("Bản sao lưu gốc bị lỗi danh mục: {}", e))?;
+    if dir_bytes.len() < 64 {
+        return Err("Bản sao lưu gốc danh mục quá ngắn".into());
+    }
     if !verify_sector_crc(&dir_bytes) {
-        return Err(lang
-            .pick(
-                "Bản sao lưu gốc không vượt qua kiểm tra CRC16 danh mục!",
-                "Factory backup failed directory CRC16 check!",
-            )
-            .into());
+        return Err("Bản sao lưu gốc không vượt qua kiểm tra CRC16 danh mục!".into());
+    }
+    if backup.profiles_hex.is_empty() {
+        return Err("Bản sao lưu gốc không chứa cấu hình nào".into());
     }
     let mut profiles = Vec::with_capacity(backup.profiles_hex.len());
     for (sec_id, hex) in &backup.profiles_hex {
-        let b = config::decode_hex(hex).map_err(|e| match lang {
-            Language::Vi => format!("Bản sao lưu Cấu hình {} bị lỗi: {}", sec_id, e),
-            Language::En => format!("Factory backup Profile {} is corrupt: {}", sec_id, e),
-        })?;
+        if !(1..=5).contains(sec_id) {
+            return Err(format!("ID sector cấu hình không hợp lệ: {}", sec_id));
+        }
+        let b = config::decode_hex(hex)
+            .map_err(|e| format!("Bản sao lưu Cấu hình {} bị lỗi: {}", sec_id, e))?;
+        if b.len() < 68 {
+            return Err(format!(
+                "Bản sao lưu Cấu hình {} quá ngắn ({}B)",
+                sec_id,
+                b.len()
+            ));
+        }
         if !verify_sector_crc(&b) {
-            return Err(match lang {
-                Language::Vi => format!("Bản sao lưu Cấu hình {} bị sai CRC16!", sec_id),
-                Language::En => format!("Factory backup Profile {} failed CRC16 check!", sec_id),
-            });
+            return Err(format!("Bản sao lưu Cấu hình {} bị sai CRC16!", sec_id));
         }
         profiles.push((*sec_id, b));
     }
@@ -2351,36 +2170,15 @@ fn validate_factory_backup_lang(
     })
 }
 
-fn check_writable_profile_format_lang(snap: &DeviceSnapshot, lang: Language) -> Result<(), String> {
+fn check_writable_profile_format(snap: &DeviceSnapshot) -> Result<(), String> {
     match snap.onboard_desc {
         Some(desc) if desc.profile_format_id == SUPPORTED_WRITE_PROFILE_FORMAT => Ok(()),
-        Some(desc) => Err(match lang {
-            Language::Vi => format!(
-                "An toàn: Chuột dùng định dạng bộ nhớ 0x{:02X} chưa được hỗ trợ ghi trực tiếp (hiện hỗ trợ 0x{:02X}). Các chức năng xem pin và chẩn đoán vẫn hoạt động bình thường.",
-                desc.profile_format_id, SUPPORTED_WRITE_PROFILE_FORMAT
-            ),
-            Language::En => format!(
-                "Safety guard: Mouse uses memory format 0x{:02X}, while direct onboard writes currently support 0x{:02X} only. Battery sync and diagnostics remain active.",
-                desc.profile_format_id, SUPPORTED_WRITE_PROFILE_FORMAT
-            ),
-        }),
-        None => Err(lang
-            .pick(
-                "Chuột này không báo hỗ trợ ghi cấu hình bộ nhớ tích hợp.",
-                "This mouse does not report onboard profile write support.",
-            )
-            .into()),
+        Some(desc) => Err(format!(
+            "An toàn: Chuột dùng định dạng bộ nhớ 0x{:02X} chưa được hỗ trợ ghi trực tiếp (chỉ hỗ trợ 0x{:02X}).",
+            desc.profile_format_id, SUPPORTED_WRITE_PROFILE_FORMAT
+        )),
+        None => Err("Chuột này không báo hỗ trợ ghi cấu hình bộ nhớ tích hợp.".into()),
     }
-}
-
-#[cfg(test)]
-fn validate_factory_backup(backup: &config::FactoryBackup) -> Result<ValidatedBackup, String> {
-    validate_factory_backup_lang(backup, Language::Vi)
-}
-
-#[cfg(test)]
-fn check_writable_profile_format(snap: &DeviceSnapshot) -> Result<(), String> {
-    check_writable_profile_format_lang(snap, Language::Vi)
 }
 
 fn ensure_connected(device: &mut Option<HidppDevice>) {
@@ -2394,7 +2192,6 @@ fn ensure_connected(device: &mut Option<HidppDevice>) {
 /// Reconciles connection after USB plug/unplug (`WM_DEVICECHANGE`), OS resume from sleep
 /// (`WM_POWERBROADCAST`), or an I/O error on the current handle.
 fn do_reconcile_connection<F>(
-    lang: Language,
     device: &mut Option<HidppDevice>,
     last_snap: &mut DeviceSnapshot,
     offline_streak: &mut u32,
@@ -2412,7 +2209,7 @@ fn do_reconcile_connection<F>(
             .any(|c| c.pid == dev.transport_pid() && c.is_receiver == dev.is_receiver());
 
         if switched_to_wired || !current_still_present {
-            do_refresh(device, last_snap, lang, on_event, false);
+            do_refresh(device, last_snap, on_event, false);
             *offline_streak = if device.is_some() && !last_snap.is_sleeping {
                 0
             } else {
@@ -2421,8 +2218,7 @@ fn do_reconcile_connection<F>(
             return;
         }
 
-        // Same transport is still present: probe battery to catch wakeups / charging transitions.
-        do_poll_battery(lang, device, last_snap, offline_streak, on_event);
+        do_poll_battery(device, last_snap, offline_streak, on_event);
         return;
     }
 
@@ -2441,7 +2237,7 @@ fn do_reconcile_connection<F>(
         return;
     }
 
-    do_refresh(device, last_snap, lang, on_event, false);
+    do_refresh(device, last_snap, on_event, false);
     *offline_streak = if device.is_some() && !last_snap.is_sleeping {
         0
     } else {
@@ -2452,14 +2248,26 @@ fn do_reconcile_connection<F>(
 fn do_refresh<F>(
     device: &mut Option<HidppDevice>,
     last_snap: &mut DeviceSnapshot,
-    lang: Language,
     on_event: &F,
     notify_toast: bool,
 ) where
     F: Fn(HwEvent),
 {
-    on_event(HwEvent::Busy(true));
-    // Re-open fresh handle to catch cable plug/unplug or wakeups
+    do_refresh_opts(device, last_snap, on_event, notify_toast, true);
+}
+
+fn do_refresh_opts<F>(
+    device: &mut Option<HidppDevice>,
+    last_snap: &mut DeviceSnapshot,
+    on_event: &F,
+    notify_toast: bool,
+    emit_busy: bool,
+) where
+    F: Fn(HwEvent),
+{
+    if emit_busy {
+        on_event(HwEvent::Busy(true));
+    }
     *device = None;
     match HidppDevice::connect() {
         Ok(mut dev) => match dev.read_full_snapshot() {
@@ -2470,12 +2278,7 @@ fn do_refresh<F>(
                 if notify_toast {
                     on_event(HwEvent::Toast {
                         is_error: false,
-                        message: match lang {
-                            Language::Vi => {
-                                format!("Đã đồng bộ dữ liệu từ {}", last_snap.display_name)
-                            }
-                            Language::En => format!("Synced data from {}", last_snap.display_name),
-                        },
+                        message: format!("Đã đồng bộ dữ liệu từ {}", last_snap.display_name),
                     });
                 }
             }
@@ -2486,12 +2289,7 @@ fn do_refresh<F>(
                 if notify_toast {
                     on_event(HwEvent::Toast {
                         is_error: true,
-                        message: match lang {
-                            Language::Vi => format!("Lỗi đọc thông số chuột: {}", e.message(lang)),
-                            Language::En => {
-                                format!("Failed to read mouse settings: {}", e.message(lang))
-                            }
-                        },
+                        message: format!("Lỗi đọc thông số chuột: {}", e.message()),
                     });
                 }
             }
@@ -2499,20 +2297,13 @@ fn do_refresh<F>(
         Err(HidppError::DeviceSleeping) => {
             last_snap.is_sleeping = true;
             if last_snap.raw_name.is_empty() {
-                last_snap.display_name = lang
-                    .pick("Chuột Logitech đang ngủ", "Logitech Mouse (Sleeping)")
-                    .into();
+                last_snap.display_name = "Chuột Logitech đang ngủ".into();
             }
             on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
             if notify_toast {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: lang
-                        .pick(
-                            "Chuột đang ngủ — hãy di chuyển hoặc click chuột để đánh thức",
-                            "Mouse is sleeping — move or click the mouse to wake it up",
-                        )
-                        .into(),
+                    message: "Chuột đang ngủ — hãy di chuyển hoặc click chuột để đánh thức".into(),
                 });
             }
         }
@@ -2523,16 +2314,17 @@ fn do_refresh<F>(
             if notify_toast {
                 on_event(HwEvent::Toast {
                     is_error: true,
-                    message: e.message(lang),
+                    message: e.message(),
                 });
             }
         }
     }
-    on_event(HwEvent::Busy(false));
+    if emit_busy {
+        on_event(HwEvent::Busy(false));
+    }
 }
 
 fn do_poll_battery<F>(
-    lang: Language,
     device: &mut Option<HidppDevice>,
     last_snap: &mut DeviceSnapshot,
     offline_streak: &mut u32,
@@ -2556,6 +2348,7 @@ fn do_poll_battery<F>(
 
     let mut need_wired_switch = false;
     let mut need_drop_and_reconcile = false;
+    let mut woke_from_sleep = false;
 
     if let Some(dev) = device.as_mut() {
         match dev.read_battery() {
@@ -2566,16 +2359,7 @@ fn do_poll_battery<F>(
                 last_snap.connected = true;
                 *offline_streak = 0;
                 if was_sleeping {
-                    // Mouse just woke up: sync active profile, DPI stage, and live rate too.
-                    if let Ok(slot) = dev.get_current_profile() {
-                        last_snap.active_profile_slot = slot;
-                    }
-                    if let Ok(dpi_idx) = dev.get_current_dpi_index() {
-                        last_snap.active_dpi_idx = dpi_idx;
-                    }
-                    let (_, _, live_rr) = dev.read_report_rate_info();
-                    last_snap.live_report_rate_idx = live_rr;
-                    on_event(HwEvent::Snapshot(Box::new(last_snap.clone())));
+                    woke_from_sleep = true;
                 } else {
                     on_event(HwEvent::BatteryUpdated {
                         battery: Some(bat),
@@ -2586,7 +2370,6 @@ fn do_poll_battery<F>(
                 }
             }
             Err(HidppError::DeviceSleeping | HidppError::Timeout) => {
-                // If currently on wireless receiver, check whether USB-C cable was just plugged in!
                 if dev.is_receiver()
                     && HidTransport::enumerate_logitech_long_channels()
                         .iter()
@@ -2594,7 +2377,6 @@ fn do_poll_battery<F>(
                 {
                     need_wired_switch = true;
                 } else {
-                    // Keep last known battery %, flag sleeping, keep receiver handle open for instant wake.
                     last_snap.is_sleeping = true;
                     *offline_streak = offline_streak.saturating_add(1);
                     on_event(HwEvent::BatteryUpdated {
@@ -2605,26 +2387,47 @@ fn do_poll_battery<F>(
                     });
                 }
             }
-            Err(_) => {
+            Err(HidppError::ProtocolError(_)) => {
+                *offline_streak = offline_streak.saturating_add(1);
+            }
+            Err(HidppError::IoError(_) | HidppError::NoDeviceFound) => {
                 need_drop_and_reconcile = true;
             }
         }
     }
 
-    if need_wired_switch {
-        do_refresh(device, last_snap, lang, on_event, false);
+    if woke_from_sleep {
+        sync_light_after_wake(device, last_snap, on_event);
+    } else if need_wired_switch {
+        do_refresh(device, last_snap, on_event, false);
         if device.is_some() && !last_snap.is_sleeping {
             *offline_streak = 0;
         }
     } else if need_drop_and_reconcile {
         *device = None;
-        do_reconcile_connection(lang, device, last_snap, offline_streak, on_event);
+        do_reconcile_connection(device, last_snap, offline_streak, on_event);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_skip_unsupported_only_hides_protocol_errors() {
+        assert_eq!(skip_unsupported(Ok(7)).ok().flatten(), Some(7));
+        assert!(matches!(
+            skip_unsupported::<u8>(Err(HidppError::ProtocolError(6))),
+            Ok(None)
+        ));
+        for transient in [
+            HidppError::Timeout,
+            HidppError::DeviceSleeping,
+            HidppError::IoError("x".into()),
+        ] {
+            assert!(skip_unsupported::<u8>(Err(transient)).is_err());
+        }
+    }
 
     #[test]
     fn test_charging_state_variants_and_labels() {
@@ -2662,17 +2465,14 @@ mod tests {
             ChargingState::from_unified_byte(99),
             ChargingState::Unknown(99)
         );
-        // Ensure plain VI + EN labels contain no emoji glyphs
         for code in 0..=7u8 {
-            for lang in [Language::Vi, Language::En] {
-                let lbl = ChargingState::from_unified_byte(code).label(lang);
-                assert!(!lbl.is_empty());
-                assert!(!lbl.contains('⚡'));
-                assert!(!lbl.contains('✓'));
-            }
+            let lbl = ChargingState::from_unified_byte(code).label();
+            assert!(!lbl.is_empty());
+            assert!(!lbl.contains('⚡'));
+            assert!(!lbl.contains('✓'));
         }
-        assert_eq!(ChargingState::Recharging.label(Language::En), "Charging");
-        assert_eq!(ChargingState::Full.label(Language::En), "Full");
+        assert_eq!(ChargingState::Recharging.label(), "Đang sạc");
+        assert_eq!(ChargingState::Full.label(), "Pin đầy");
     }
 
     #[test]
@@ -2827,9 +2627,9 @@ mod tests {
     #[test]
     fn test_validate_factory_backup_rejects_bad_crc() {
         let mut dir = vec![0xFFu8; DEFAULT_SECTOR_SIZE];
-        crate::profile::write_sector_crc(&mut dir);
+        crate::mouse::profile::write_sector_crc(&mut dir);
         let mut prof = vec![0x00u8; DEFAULT_SECTOR_SIZE];
-        crate::profile::write_sector_crc(&mut prof);
+        crate::mouse::profile::write_sector_crc(&mut prof);
 
         let good = config::FactoryBackup {
             unit_id: "test".into(),
@@ -2842,13 +2642,24 @@ mod tests {
         };
         assert!(validate_factory_backup(&good).is_ok());
 
-        // Flip 1 bit in profile -> must reject before touching flash
         prof[10] ^= 0x01;
         let bad = config::FactoryBackup {
             profiles_hex: vec![(1, config::encode_hex(&prof))],
-            ..good
+            ..good.clone()
         };
         assert!(validate_factory_backup(&bad).is_err());
+
+        let bad_sec_id = config::FactoryBackup {
+            profiles_hex: vec![(9, good.profiles_hex[0].1.clone())],
+            ..good.clone()
+        };
+        assert!(validate_factory_backup(&bad_sec_id).is_err());
+
+        let short_dir = config::FactoryBackup {
+            directory_hex: config::encode_hex(&[0u8; 8]),
+            ..good
+        };
+        assert!(validate_factory_backup(&short_dir).is_err());
     }
 
     #[test]
@@ -2858,8 +2669,8 @@ mod tests {
         raw[1] = 3; // 1000 Hz wired
         raw[4..6].copy_from_slice(&800u16.to_le_bytes());
         raw[6..8].copy_from_slice(&800u16.to_le_bytes());
-        raw[48..52].copy_from_slice(&crate::profile::ButtonBinding::LEFT_CLICK.to_bytes());
-        crate::profile::write_sector_crc(&mut raw);
+        raw[48..52].copy_from_slice(&crate::mouse::profile::ButtonBinding::LEFT_CLICK.to_bytes());
+        crate::mouse::profile::write_sector_crc(&mut raw);
         let mut prof = OnboardProfile::from_bytes(1, raw).unwrap();
 
         // Wired quick-change caps to 1000 Hz (idx 3) and preserves wireless 4000 Hz (idx 5)
@@ -2890,7 +2701,7 @@ mod tests {
     }
 
     #[test]
-    fn test_unified_battery_percent_and_localized_errors() {
+    fn test_unified_battery_percent_and_errors() {
         assert_eq!(unified_battery_percent(82, 0x04), 82);
         assert_eq!(unified_battery_percent(150, 0x08), 100);
         assert_eq!(unified_battery_percent(0, 8), 90);
@@ -2899,10 +2710,55 @@ mod tests {
         assert_eq!(unified_battery_percent(0, 1), 5);
         assert_eq!(unified_battery_percent(0, 0), 0);
 
-        let snap = DeviceSnapshot::default_for_lang(Language::En);
-        assert_eq!(snap.display_name, "No Logitech mouse connected");
-        let err = check_writable_profile_format_lang(&snap, Language::En).unwrap_err();
-        assert!(err.contains("onboard profile write"));
+        let snap = DeviceSnapshot::default();
+        assert_eq!(snap.display_name, "Chưa kết nối chuột Logitech");
+        let err = check_writable_profile_format(&snap).unwrap_err();
+        assert!(err.contains("bộ nhớ tích hợp"));
+    }
+
+    #[test]
+    fn test_handle_mouse_cmd_err_marks_sleep_and_clears_io() {
+        use std::cell::RefCell;
+
+        let events = RefCell::new(Vec::new());
+        let mut device: Option<HidppDevice> = None;
+        let mut snap = DeviceSnapshot {
+            connected: true,
+            is_sleeping: false,
+            ..Default::default()
+        };
+
+        handle_mouse_cmd_err(&HidppError::DeviceSleeping, &mut device, &mut snap, &|ev| {
+            events.borrow_mut().push(ev)
+        });
+        assert!(snap.is_sleeping);
+        assert_eq!(events.borrow().len(), 1);
+        assert!(matches!(
+            events.borrow()[0],
+            HwEvent::BatteryUpdated {
+                is_sleeping: true,
+                ..
+            }
+        ));
+
+        snap.is_sleeping = false;
+        events.borrow_mut().clear();
+        handle_mouse_cmd_err(&HidppError::Timeout, &mut device, &mut snap, &|ev| {
+            events.borrow_mut().push(ev)
+        });
+        assert!(snap.is_sleeping);
+        assert_eq!(events.borrow().len(), 1);
+
+        snap.is_sleeping = false;
+        events.borrow_mut().clear();
+        handle_mouse_cmd_err(
+            &HidppError::IoError("broken".into()),
+            &mut device,
+            &mut snap,
+            &|ev| events.borrow_mut().push(ev),
+        );
+        assert!(!snap.is_sleeping);
+        assert!(events.borrow().is_empty());
     }
 
     #[test]
@@ -2975,7 +2831,7 @@ mod tests {
             wl_mask,
             wired_mask,
             live_idx,
-            crate::profile::report_rate_hz(live_idx),
+            crate::mouse::profile::report_rate_hz(live_idx),
             dev.is_receiver()
         );
         assert!(wl_mask >= 0x000F);

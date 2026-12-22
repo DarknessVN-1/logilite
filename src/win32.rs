@@ -1,6 +1,5 @@
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 
-use crate::config::Language;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 
@@ -37,9 +36,22 @@ pub const FILE_SHARE_WRITE: DWORD = 0x0000_0002;
 pub const OPEN_EXISTING: DWORD = 3;
 pub const FILE_FLAG_OVERLAPPED: DWORD = 0x4000_0000;
 
+pub const ERROR_FILE_NOT_FOUND: DWORD = 2;
+pub const ERROR_PIPE_BUSY: DWORD = 231;
+pub const ERROR_NO_DATA: DWORD = 232;
+pub const ERROR_BROKEN_PIPE: DWORD = 109;
+pub const ERROR_PIPE_CONNECTED: DWORD = 535;
 pub const ERROR_FILE_EXISTS: DWORD = 80;
-pub const ERROR_IO_PENDING: DWORD = 997;
 pub const ERROR_ALREADY_EXISTS: DWORD = 183;
+pub const ERROR_IO_PENDING: DWORD = 997;
+
+pub const PIPE_ACCESS_DUPLEX: DWORD = 0x0000_0003;
+pub const PIPE_TYPE_BYTE: DWORD = 0x0000_0000;
+pub const PIPE_READMODE_BYTE: DWORD = 0x0000_0000;
+pub const PIPE_WAIT: DWORD = 0x0000_0000;
+pub const PIPE_REJECT_REMOTE_CLIENTS: DWORD = 0x0000_0008;
+pub const PIPE_UNLIMITED_INSTANCES: DWORD = 255;
+
 pub const MOVEFILE_REPLACE_EXISTING: DWORD = 0x0000_0001;
 pub const MOVEFILE_WRITE_THROUGH: DWORD = 0x0000_0008;
 pub const REG_OPTION_NON_VOLATILE: DWORD = 0;
@@ -59,9 +71,16 @@ pub const WM_LBUTTONDBLCLK: UINT = 0x0203;
 pub const WM_RBUTTONUP: UINT = 0x0205;
 pub const WM_POWERBROADCAST: UINT = 0x0218;
 pub const WM_DEVICECHANGE: UINT = 0x0219;
+pub const WM_SETTINGCHANGE: UINT = 0x001A;
+pub const WM_DISPLAYCHANGE: UINT = 0x007E;
+pub const SM_CXSMICON: i32 = 49;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 pub const WM_CONTEXTMENU: UINT = 0x007B;
 pub const WM_APP: UINT = 0x8000;
 pub const WM_USER: UINT = 0x0400;
+
+pub const SW_SHOW: i32 = 5;
+pub const SW_RESTORE: i32 = 9;
 
 pub const DBT_DEVNODES_CHANGED: usize = 0x0007;
 pub const DBT_DEVICEARRIVAL: usize = 0x8000;
@@ -246,6 +265,22 @@ pub struct ICONINFO {
     pub hbm_color: HBITMAP,
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub struct PROCESS_MEMORY_COUNTERS_EX {
+    pub cb: DWORD,
+    pub page_fault_count: DWORD,
+    pub peak_working_set_size: usize,
+    pub working_set_size: usize,
+    pub quota_peak_paged_pool_usage: usize,
+    pub quota_paged_pool_usage: usize,
+    pub quota_peak_non_paged_pool_usage: usize,
+    pub quota_non_paged_pool_usage: usize,
+    pub pagefile_usage: usize,
+    pub peak_pagefile_usage: usize,
+    pub private_usage: usize,
+}
+
 #[link(name = "hid")]
 extern "system" {
     pub fn HidD_GetHidGuid(hid_guid: *mut GUID);
@@ -258,6 +293,11 @@ extern "system" {
     pub fn HidP_GetCaps(preparsed_data: PHIDP_PREPARSED_DATA, capabilities: *mut HIDP_CAPS)
         -> LONG;
     pub fn HidD_SetNumInputBuffers(hid_device_object: HANDLE, number_buffers: DWORD) -> u8;
+    pub fn HidD_GetProductString(
+        hid_device_object: HANDLE,
+        buffer: *mut c_void,
+        buffer_length: DWORD,
+    ) -> u8;
 }
 
 #[link(name = "setupapi")]
@@ -312,6 +352,20 @@ extern "system" {
         lp_number_of_bytes_read: *mut DWORD,
         lp_overlapped: *mut OVERLAPPED,
     ) -> BOOL;
+    pub fn CreateNamedPipeW(
+        lp_name: *const u16,
+        dw_open_mode: DWORD,
+        dw_pipe_mode: DWORD,
+        n_max_instances: DWORD,
+        n_out_buffer_size: DWORD,
+        n_in_buffer_size: DWORD,
+        n_default_time_out: DWORD,
+        lp_security_attributes: *mut c_void,
+    ) -> HANDLE;
+    pub fn ConnectNamedPipe(h_named_pipe: HANDLE, lp_overlapped: *mut OVERLAPPED) -> BOOL;
+    pub fn DisconnectNamedPipe(h_named_pipe: HANDLE) -> BOOL;
+    pub fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: DWORD) -> BOOL;
+    pub fn FlushFileBuffers(h_file: HANDLE) -> BOOL;
     pub fn CreateEventW(
         lp_event_attributes: *mut c_void,
         b_manual_reset: BOOL,
@@ -334,7 +388,13 @@ extern "system" {
         b_wait: BOOL,
     ) -> BOOL;
     pub fn CancelIo(h_file: HANDLE) -> BOOL;
+    pub fn CancelIoEx(h_file: HANDLE, lp_overlapped: *mut OVERLAPPED) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
+    pub fn K32GetProcessMemoryInfo(
+        process: HANDLE,
+        ppsmem_counters: *mut PROCESS_MEMORY_COUNTERS_EX,
+        cb: DWORD,
+    ) -> BOOL;
     pub fn SetProcessWorkingSetSize(
         h_process: HANDLE,
         dw_minimum_working_set_size: usize,
@@ -385,6 +445,11 @@ extern "system" {
     pub fn PostMessageW(hwnd: HWND, msg: UINT, w_param: WPARAM, l_param: LPARAM) -> BOOL;
     pub fn PostQuitMessage(n_exit_code: i32);
     pub fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
+    pub fn IsIconic(hwnd: HWND) -> BOOL;
+    pub fn GetDpiForWindow(hwnd: HWND) -> UINT;
+    pub fn GetSystemMetricsForDpi(n_index: i32, dpi: UINT) -> i32;
+    pub fn SetProcessDpiAwarenessContext(value: isize) -> BOOL;
+    pub fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> BOOL;
     pub fn CreatePopupMenu() -> HMENU;
     pub fn AppendMenuW(
         h_menu: HMENU,
@@ -489,6 +554,27 @@ extern "system" {
     pub fn RegCloseKey(h_key: HKEY) -> LONG;
 }
 
+/// Owned Win32 `HANDLE` closed automatically on drop.
+pub struct OwnedHandle(pub HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+unsafe impl Send for OwnedHandle {}
+
+pub fn enable_per_monitor_dpi() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -508,6 +594,253 @@ pub fn current_exe_path() -> Option<String> {
         return None;
     }
     Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// Spawns another instance of `logilite.exe` (for `--ui` or `--minimized` daemon) without a console window.
+pub fn spawn_self_with_args(args: &[&str]) -> Result<u32, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Không tìm thấy exe hiện tại: {}", e))?;
+    let child = std::process::Command::new(exe)
+        .args(args)
+        .spawn()
+        .map_err(|e| format!("Không khởi chạy được tiến trình con: {}", e))?;
+    Ok(child.id())
+}
+
+/// Returns `(private_usage_bytes, working_set_bytes)` of the current process.
+pub fn current_process_memory_bytes() -> (u64, u64) {
+    let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as DWORD,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut pmc,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as DWORD,
+        )
+    };
+    if ok != 0 {
+        (pmc.private_usage as u64, pmc.working_set_size as u64)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Focuses an existing top-level window by exact title. Returns `true` if found.
+pub fn focus_window_by_title(title: &str) -> bool {
+    let wide = to_wide_null(title);
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+/// Descriptor returned by `enumerate_hid_devices`.
+#[derive(Debug, Clone)]
+pub struct HidDeviceNode {
+    pub path: String,
+    pub path_w: Vec<u16>,
+    pub vid: u16,
+    pub pid: u16,
+    pub version: u16,
+    pub usage_page: u16,
+    pub usage: u16,
+    pub input_len: usize,
+    pub output_len: usize,
+    pub feature_len: usize,
+    pub product: String,
+}
+
+/// Enumerates present Win32 HID interfaces matching `target_vid` (and optional `pid_filter`).
+pub fn enumerate_hid_devices(target_vid: u16, pid_filter: Option<u16>) -> Vec<HidDeviceNode> {
+    let mut results = Vec::new();
+    let mut hid_guid = GUID::default();
+    unsafe {
+        HidD_GetHidGuid(&mut hid_guid);
+    }
+
+    let dev_info = unsafe {
+        SetupDiGetClassDevsW(
+            &hid_guid,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        )
+    };
+    if dev_info == INVALID_HANDLE_VALUE || dev_info.is_null() {
+        return results;
+    }
+    struct DevInfoGuard(HDEVINFO);
+    impl Drop for DevInfoGuard {
+        fn drop(&mut self) {
+            unsafe {
+                SetupDiDestroyDeviceInfoList(self.0);
+            }
+        }
+    }
+    let _guard = DevInfoGuard(dev_info);
+
+    let mut vid_tag_buf = [0u8; 8];
+    let vid_tag = {
+        use std::io::Write;
+        let _ = write!(&mut vid_tag_buf[..], "vid_{:04x}", target_vid);
+        std::str::from_utf8(&vid_tag_buf).unwrap_or("")
+    };
+
+    let mut index: DWORD = 0;
+    loop {
+        let mut if_data = SP_DEVICE_INTERFACE_DATA {
+            cb_size: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as DWORD,
+            interface_class_guid: GUID::default(),
+            flags: 0,
+            reserved: 0,
+        };
+        let ok = unsafe {
+            SetupDiEnumDeviceInterfaces(
+                dev_info,
+                std::ptr::null_mut(),
+                &hid_guid,
+                index,
+                &mut if_data,
+            )
+        };
+        index += 1;
+        if ok == 0 {
+            break;
+        }
+
+        let mut required_size: DWORD = 0;
+        unsafe {
+            SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &mut if_data,
+                std::ptr::null_mut(),
+                0,
+                &mut required_size,
+                std::ptr::null_mut(),
+            );
+        }
+        if required_size <= 4 || required_size > 4096 {
+            continue;
+        }
+
+        let mut detail_buf = vec![0u8; required_size as usize];
+        let cb_detail: DWORD = if std::mem::size_of::<usize>() == 8 {
+            8
+        } else {
+            6
+        };
+        detail_buf[..4].copy_from_slice(&cb_detail.to_le_bytes());
+
+        let ok2 = unsafe {
+            SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &mut if_data,
+                detail_buf.as_mut_ptr() as *mut c_void,
+                required_size,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok2 == 0 {
+            continue;
+        }
+
+        let mut wide: Vec<u16> = detail_buf[4..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&w| w != 0)
+            .collect();
+        let path_str = String::from_utf16_lossy(&wide);
+        let lower = path_str.to_ascii_lowercase();
+        if !lower.contains(vid_tag) {
+            continue;
+        }
+        wide.push(0);
+
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            continue;
+        }
+        let _h_guard = OwnedHandle(handle);
+
+        let mut attrs = HIDD_ATTRIBUTES {
+            size: std::mem::size_of::<HIDD_ATTRIBUTES>() as DWORD,
+            ..Default::default()
+        };
+        if unsafe { HidD_GetAttributes(handle, &mut attrs) } == 0 {
+            continue;
+        }
+        if attrs.vendor_id != target_vid {
+            continue;
+        }
+        if let Some(pid) = pid_filter {
+            if attrs.product_id != pid {
+                continue;
+            }
+        }
+
+        let mut preparsed: PHIDP_PREPARSED_DATA = std::ptr::null_mut();
+        if unsafe { HidD_GetPreparsedData(handle, &mut preparsed) } == 0 || preparsed.is_null() {
+            continue;
+        }
+        let mut caps = HIDP_CAPS::default();
+        let status = unsafe { HidP_GetCaps(preparsed, &mut caps) };
+        unsafe {
+            HidD_FreePreparsedData(preparsed);
+        }
+        if status < 0 {
+            continue;
+        }
+
+        let mut prod_buf = [0u16; 128];
+        let product =
+            if unsafe { HidD_GetProductString(handle, prod_buf.as_mut_ptr() as *mut c_void, 256) }
+                != 0
+            {
+                let len = prod_buf.iter().position(|&c| c == 0).unwrap_or(0);
+                String::from_utf16_lossy(&prod_buf[..len])
+            } else {
+                String::new()
+            };
+
+        results.push(HidDeviceNode {
+            path: path_str,
+            path_w: wide,
+            vid: attrs.vendor_id,
+            pid: attrs.product_id,
+            version: attrs.version_number,
+            usage_page: caps.usage_page,
+            usage: caps.usage,
+            input_len: caps.input_report_byte_length as usize,
+            output_len: caps.output_report_byte_length as usize,
+            feature_len: caps.feature_report_byte_length as usize,
+            product,
+        });
+    }
+
+    results
 }
 
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -551,10 +884,6 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
-    set_autostart_lang(enabled, Language::Vi)
-}
-
-pub fn set_autostart_lang(enabled: bool, lang: Language) -> Result<(), String> {
     let subkey = to_wide_null(RUN_SUBKEY);
     let val_name = to_wide_null(RUN_VALUE_NAME);
     let mut hkey: HKEY = std::ptr::null_mut();
@@ -573,19 +902,10 @@ pub fn set_autostart_lang(enabled: bool, lang: Language) -> Result<(), String> {
             )
         };
         if status != 0 || hkey.is_null() {
-            return Err(match lang {
-                Language::Vi => format!("Không mở được Registry Run key (code {})", status),
-                Language::En => format!("Failed to open Registry Run key (code {})", status),
-            });
+            return Err(format!("Không mở được Registry Run key (mã {})", status));
         }
         let _guard = OwnedRegKey(hkey);
-        let exe = current_exe_path().ok_or_else(|| {
-            lang.pick(
-                "Không xác định được đường dẫn .exe",
-                "Failed to resolve executable path",
-            )
-            .to_string()
-        })?;
+        let exe = current_exe_path().ok_or("Không xác định được đường dẫn file .exe")?;
         let cmd = format!("\"{}\" --minimized", exe);
         let wide = to_wide_null(&cmd);
         let byte_len = (wide.len() * 2) as DWORD;
@@ -602,10 +922,7 @@ pub fn set_autostart_lang(enabled: bool, lang: Language) -> Result<(), String> {
         if s == 0 {
             Ok(())
         } else {
-            Err(match lang {
-                Language::Vi => format!("Không ghi được Registry Run key (code {})", s),
-                Language::En => format!("Failed to write Registry Run key (code {})", s),
-            })
+            Err(format!("Không ghi được Registry Run key (mã {})", s))
         }
     } else {
         let status =
@@ -614,20 +931,14 @@ pub fn set_autostart_lang(enabled: bool, lang: Language) -> Result<(), String> {
             return Ok(());
         }
         if status != 0 || hkey.is_null() {
-            return Err(match lang {
-                Language::Vi => format!("Không mở được Registry Run key (code {})", status),
-                Language::En => format!("Failed to open Registry Run key (code {})", status),
-            });
+            return Err(format!("Không mở được Registry Run key (mã {})", status));
         }
         let _guard = OwnedRegKey(hkey);
         let s = unsafe { RegDeleteValueW(hkey, val_name.as_ptr()) };
         if s == 0 || s == 2 {
             Ok(())
         } else {
-            Err(match lang {
-                Language::Vi => format!("Không xóa được Registry Run key (code {})", s),
-                Language::En => format!("Failed to delete Registry Run key (code {})", s),
-            })
+            Err(format!("Không xóa được Registry Run key (mã {})", s))
         }
     }
 }
@@ -647,12 +958,11 @@ pub fn atomic_replace_file(src: &std::path::Path, dst: &std::path::Path) -> Resu
         Ok(())
     } else {
         let code = unsafe { GetLastError() };
-        Err(format!("MoveFileExW failed (code {})", code))
+        Err(format!("MoveFileExW lỗi (mã {})", code))
     }
 }
 
 /// Atomically moves `src` to `dst` without overwriting an existing destination.
-/// Returns `Ok(true)` if created, `Ok(false)` if `dst` already existed.
 pub fn atomic_create_file_no_overwrite(
     src: &std::path::Path,
     dst: &std::path::Path,
@@ -667,7 +977,7 @@ pub fn atomic_create_file_no_overwrite(
         if code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS {
             Ok(false)
         } else {
-            Err(format!("MoveFileExW failed (code {})", code))
+            Err(format!("MoveFileExW lỗi (mã {})", code))
         }
     }
 }
@@ -678,7 +988,7 @@ pub const SPIF_UPDATEINIFILE: UINT = 0x01;
 pub const SPIF_SENDCHANGE: UINT = 0x02;
 pub const WHEEL_PAGESCROLL: u32 = u32::MAX;
 
-/// Reads Windows scroll-wheel lines per detent (`u32::MAX` means scroll one full screen at a time).
+/// Reads Windows scroll-wheel lines per detent (`u32::MAX` = 1 trang).
 pub fn get_windows_scroll_lines() -> u32 {
     let mut lines: UINT = 3;
     let ok = unsafe {
@@ -696,13 +1006,8 @@ pub fn get_windows_scroll_lines() -> u32 {
     }
 }
 
-/// Updates Windows scroll-wheel lines per detent immediately across the OS (`u32::MAX` for full screen).
+/// Updates Windows scroll-wheel lines per detent immediately across the OS.
 pub fn set_windows_scroll_lines(lines: u32) -> Result<(), String> {
-    set_windows_scroll_lines_lang(lines, Language::Vi)
-}
-
-/// Updates Windows scroll-wheel lines per detent immediately across the OS (`u32::MAX` for full screen).
-pub fn set_windows_scroll_lines_lang(lines: u32, lang: Language) -> Result<(), String> {
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_SETWHEELSCROLLLINES,
@@ -714,16 +1019,11 @@ pub fn set_windows_scroll_lines_lang(lines: u32, lang: Language) -> Result<(), S
     if ok != 0 {
         Ok(())
     } else {
-        Err(lang
-            .pick(
-                "Không thể cập nhật tốc độ cuộn trên Windows",
-                "Failed to update Windows scroll speed",
-            )
-            .into())
+        Err("Không thể cập nhật tốc độ cuộn trên Windows".into())
     }
 }
 
-/// Asks Windows to trim unused pages from this process's working set (used after hiding to tray).
+/// Trims unused working-set pages back to Windows.
 pub fn trim_working_set() {
     unsafe {
         let proc = GetCurrentProcess();

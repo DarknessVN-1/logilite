@@ -42,7 +42,6 @@ jobs:
           $stage = "dist/LogiLite-$tag-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item target/release/logilite.exe "$stage/"
-          Copy-Item target/release/logilite-probe.exe "$stage/"
           Copy-Item LICENSE "$stage/"
           Copy-Item README.md "$stage/"
           Copy-Item README.vi.md "$stage/"
@@ -52,8 +51,7 @@ jobs:
 
           $hashes = @(
             (Get-FileHash $zip -Algorithm SHA256),
-            (Get-FileHash target/release/logilite.exe -Algorithm SHA256),
-            (Get-FileHash target/release/logilite-probe.exe -Algorithm SHA256)
+            (Get-FileHash target/release/logilite.exe -Algorithm SHA256)
           ) | ForEach-Object {
             "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)"
           }

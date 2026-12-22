@@ -2,7 +2,7 @@
 
 # LogiLite
 
-**Ultra-lightweight native Windows controller for Logitech G HID++ 2.0 mice — built in Rust as a zero-bloat replacement for Logitech G HUB.**
+**Ultra-lightweight native Windows controller for Logitech G HID++ 2.0 mice and the MCHOSE Mix 87-III keyboard, built in Rust as a zero-bloat replacement for Logitech G HUB.**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/DarknessVN-1/logilite)
 [![Language](https://img.shields.io/badge/Built%20with-Rust-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
@@ -22,7 +22,7 @@ LogiLite talks directly to your Logitech mouse over **native Win32 HID++ 2.0 ove
 
 | Metric | LogiLite (Measured) | Logitech G HUB |
 |---|---:|---:|
-| **Executable / Install Size** | **`4.00 MB`** (single portable `.exe`) | `> 1,000 MB` |
+| **Executable / Install Size** | **`4.73 MB`** (single portable `.exe`) | `> 1,000 MB` |
 | **Background RAM (Tray `--minimized`)** | **`~4.0 MB`** Working Set (`2.25 MB` Private) | `400 – 600 MB` |
 | **Background RAM (After Hide from UI)** | **`~5.1 MB`** Working Set (`0 MB` VRAM) | `400 – 600 MB` |
 | **Background CPU Usage** | **`0.0%`** (`WaitForMultipleObjects` event-driven) | `1 – 5%` periodic spikes |
@@ -33,7 +33,7 @@ LogiLite talks directly to your Logitech mouse over **native Win32 HID++ 2.0 ove
 
 ## Interface Demo
 
-> **Bilingual UI (Vietnamese / English):** LogiLite natively supports instantaneous switching between **Tiếng Việt** and **English** across all tabs, notifications, and the Windows System Tray menu via the top-left `VI | EN` toggle, **Device & System → Interface Language**, the tray **Language** submenu, or `--lang=vi|en` (Obsidian Precision Hardware Studio theme using native `Segoe UI` + `Consolas` fonts).
+> The app's interface is in Vietnamese. The screenshots below are from v0.2 and show the older design.
 
 ### 1. Sensor, Polling Rate (up to 8000 Hz) & 5-Stage DPI
 Precision logarithmic HERO 2 DPI slider (`100–44,000 DPI` snapped to all 9 native hardware step tiers), independent X/Y DPI split, 3-level Lift-Off Distance (LOD), wireless/wired report rate control, and live onboard profile & stage switching.
@@ -51,12 +51,15 @@ Hardware BHOP scroll filter (`0x80E0` + Onboard Profile Format `0x07` byte `37`)
 ![Scroll & BHOP](docs/screenshots/en/tab3_scroll.png)
 
 ### 4. Device Hardware, Gaming Surface Mode, System Tray & Factory Backup
-Live Gaming Surface Mode (`0x8090` — Auto / On / Off), live **LIGHTFORCE Switch Mode (`0x8090` — Optical Only / Hybrid)**, Onboard Memory toggle, per-profile sleep timers, Windows autostart (`--minimized`), JSON profile import/export, immutable automatic factory backup, and a collapsible technical diagnostics drawer.
+Live Gaming Surface Mode (`0x8090` — Auto / On / Off), live **LIGHTFORCE Switch Mode (`0x8090` — Optical Only / Hybrid)**, Onboard Memory toggle, per-profile sleep timers, Windows autostart (`--minimized`), JSON profile import/export, immutable automatic factory backup, and a collapsible technical details drawer.
 
 ![Device & System](docs/screenshots/en/tab4_system.png)
 
 ### Dynamic Taskbar Battery Indicator
-While running in the system tray (`~4 MB RAM`, `0% CPU`), LogiLite renders a crisp **32×32 live battery percentage badge** directly on your Windows taskbar (color-coded green / amber / red / blue when charging), with right-click quick switching for **Profiles**, **Polling Rate**, **Gaming Surface Mode**, **LIGHTFORCE Switches**, and instant **Battery Sync**.
+While running in the system tray (`~4 MB RAM`, `0% CPU`), LogiLite draws the **live battery percentage** at your taskbar's exact icon size, so it stays sharp at any display scale (color-coded green / amber / red / blue when charging), with right-click quick switching for **Profiles**, **Polling Rate**, **Gaming Surface Mode**, **LIGHTFORCE Switches**, and instant **Battery Sync**.
+
+### MCHOSE Mix 87-III Keyboard
+Connect over USB (`3837:300D`) to edit per-key actuation and Rapid Trigger, SOCD / DKS / Mod-Tap / Toggle keys, all four key layers, macros, per-key RGB, polling rate (1000 to 8000 Hz), and profiles. A factory backup is saved before the first write. Changing the polling rate makes the keyboard drop off USB for about a second; LogiLite waits for it to come back.
 
 ---
 
@@ -76,15 +79,15 @@ To protect your mouse's flash memory, **onboard profile writing is strictly gate
 
 | Mouse Model | Known PIDs | Notes |
 |---|---|---|
-| **Logitech G PRO X SUPERLIGHT 2 DEX** | `0xC09D` / `0xC09F` (`0xC54D` receiver) | Shares HERO 2 sensor, Format `0x07` onboard memory, `0x8061`, `0x8090`, and `0x80E0`. Community confirmation via `logilite-probe` is welcome! |
+| **Logitech G PRO X SUPERLIGHT 2 DEX** | `0xC09D` / `0xC09F` (`0xC54D` receiver) | Shares HERO 2 sensor, Format `0x07` onboard memory, `0x8061`, `0x8090`, and `0x80E0`. Community confirmation is welcome! |
 | **Other Logitech G HERO 2 mice using Format `0x07`** | Auto-detected via HID++ 2.0 | Automatically unlocked if the mouse reports `profile_format_id == 0x07` on feature `0x8100`. |
 
 ### Tier 3 — Safe Read-Only Telemetry & Live Controls (Other Logitech G HID++ 2.0 Mice)
 
 Recognized models and receivers (such as **G PRO X SUPERLIGHT Gen 1** `0xC094`/`0xC547`, **G PRO Wireless** `0xC088`/`0xC539`, **G502 X LIGHTSPEED / PLUS** `0xC095`/`0xC096`/`0xC547`, **G304 / G305** `0xC53F`, **G903** `0xC539`, **POWERPLAY** `0xC53A`, **Logi Bolt** `0xC548`, **Unifying** `0xC52B`):
 
-- **Supported safely**: Real-time battery % & charging status in tray (`0x1004` / `0x1000`), instant wake/sleep sync (`0x1D4B`), wireless ↔ USB-C switching, switching between existing onboard profiles (`0x8100`), Gaming Surface Mode & LIGHTFORCE Switch Mode (`0x8090` when reported in `getDeviceConfig`, safely skipping HITS `0x1B0C` analog-switch mice), Windows scroll speed, automatic raw sector backup, and `logilite-probe` hardware inspection.
-- **Protected by Format Guard**: Writing modified profiles to older formats (`0x03`, `0x04`, `0x05`, `0x06`) is intentionally blocked until that format's exact byte layout is implemented and tested. Want your mouse added? Open a [Mouse Support Request](.github/ISSUE_TEMPLATE/mouse_support.yml) with your sanitized `logilite-probe` output!
+- **Supported safely**: Real-time battery % & charging status in tray (`0x1004` / `0x1000`), instant wake/sleep sync (`0x1D4B`), wireless ↔ USB-C switching, switching between existing onboard profiles (`0x8100`), Gaming Surface Mode & LIGHTFORCE Switch Mode (`0x8090` when reported in `getDeviceConfig`, safely skipping HITS `0x1B0C` analog-switch mice), Windows scroll speed, and automatic raw sector backup.
+- **Protected by Format Guard**: Writing modified profiles to older formats (`0x03`, `0x04`, `0x05`, `0x06`) is intentionally blocked until that format's exact byte layout is implemented and tested. Want your mouse added? Open a [Mouse Support Request](.github/ISSUE_TEMPLATE/mouse_support.yml) with the technical details shown in the app.
 
 ### Known Hardware Limitations (Transparency)
 - **LIGHTFORCE Switch Mode hardware scope**: Live `Optical Only` / `Hybrid` switching via HID++ `0x8090` (`status1` bit `0`, capability `cfg1 & 0x04`) is supported on LIGHTFORCE-equipped mice (e.g. PRO X SUPERLIGHT 2). Mice using HITS analog switches (`0x1B0C`) or legacy mechanical switches automatically hide this toggle.
@@ -127,7 +130,7 @@ Recognized models and receivers (such as **G PRO X SUPERLIGHT Gen 1** `0xC094`/`
 git clone https://github.com/DarknessVN-1/logilite.git
 cd logilite
 
-# Build optimized standalone binaries (~4.00 MB)
+# Build the optimized standalone binary (~4.73 MB)
 cargo build --release
 
 # Run GUI
@@ -143,35 +146,13 @@ cargo build --release
 |---|---|
 | `--minimized` | Start directly in the Windows System Tray without creating a Window or DirectX 12 GPU context |
 | `--tab=dpi\|buttons\|scroll\|system` | Open directly on a specific tab |
-| `--lang=vi\|en` | Launch with Vietnamese or English UI for this session (without overwriting saved config) |
+| `--device=mouse\|keyboard` | Open directly on a specific device |
 
 ---
 
-## Read-Only Hardware Diagnostics (`logilite-probe`)
+## Technical Details for Bug Reports
 
-Included alongside the GUI is a tiny (`~311 KB`) read-only CLI diagnostic utility to inspect your mouse's HID++ 2.0 capabilities, battery, live report rate, Gaming Surface Mode, LIGHTFORCE Switch Mode, BHOP state, and onboard sector CRCs without writing a single byte:
-
-```powershell
-.\target\release\logilite-probe.exe
-```
-
-Example output (with `Unit ID` anonymized):
-```text
-=== LogiLite Hardware Probe (Read-Only) ===
-Model: Logitech G PRO X SUPERLIGHT 2 (raw='PRO X 2', Unit ID=xxxxxxxx, FW=MPM 32.05.0029)
-Transport: LIGHTSPEED Wireless (PID 0xC54D, DevIdx=0x01, HID++ v4.2, 33 features)
-Battery: 82% (On Battery)
-Supported Wireless Rates: [125Hz, 250Hz, 500Hz, 1000Hz, 2000Hz, 4000Hz, 8000Hz] | Supported Wired Rates: [125Hz, 250Hz, 500Hz, 1000Hz] | Active Live Rate: 4000Hz
-DPI Step Ranges parsed: 9 tiers (min=100, max=44000)
-Gaming Surface Mode (0x8090): Some(Auto) [raw status=(00, 00) cfg=(00, 0C)]
-LIGHTFORCE Switch Mode (0x8090): Some(OpticalOnly)
-Scroll BHOP Filter (0x80E0): live=None
-Onboard 0x8100: format=0x07, profiles=5, buttons=5, sector_size=255B, mode=ONBOARD, active_slot=1, active_dpi_idx=0
-Sector CRCs:
-  SEC 0x0000: CRC=0xA344 [VALID]
-  SEC 0x0001: CRC=0x7722 [VALID]
-  ...
-```
+Open the mouse **Hệ thống** (System) page and expand **Thông tin kỹ thuật chuột (Nâng cao)**. Hide your `Unit ID` and Windows username before sharing it.
 
 ---
 
@@ -179,22 +160,22 @@ Sector CRCs:
 
 ```text
 src/
-├── main.rs               # Lazy Win32/winit + DX12/wgpu + egui lifecycle & single-instance wake
-├── hid_transport.rs      # Native Win32 SetupDi + overlapped CreateFileW/WaitForMultipleObjects HID++ I/O
-├── device.rs             # HID++ 2.0 feature discovery, push-event parser, adaptive battery sync worker
-├── profile.rs            # Onboard Profile Format 0x07 codec, HERO 2 DPI snapping, CRC16-CCITT
-├── tray.rs               # Native Win32 taskbar battery icon, context menu, WM_DEVICECHANGE/POWER hooks
-├── ui.rs                 # Obsidian Precision Hardware Studio 4-tab UI + cached system fonts
-├── config.rs             # Local JSON config, immutable factory backups, profile export/import
-├── win32.rs              # Zero-bloat raw Win32 FFI bindings (HID, SetupAPI, User32, Shell32, Registry)
-└── bin/logilite_probe.rs # Standalone read-only HID++ hardware inspection CLI
+├── main.rs        # Tray daemon, on-demand UI process, and window lifecycle
+├── ipc.rs         # Local named pipe between the daemon and the UI process
+├── tray.rs        # Taskbar battery icon, context menu, device and power hooks
+├── icon.rs        # Vector icon renderer (also used by build.rs for the .exe icon)
+├── config.rs      # JSON config, factory backups, profile export/import
+├── win32.rs       # Raw Win32 bindings
+├── mouse/         # HID++ 2.0 transport, device worker, Format 0x07 profile codec
+├── keyboard/      # MCHOSE Mix 87-III transport, protocol, layout, and worker
+└── ui/            # Theme, widgets, mouse pages, keyboard pages
 ```
 
 ---
 
 ## Contributing & License
 
-Contributions, bug reports, additional translations, and PRs adding support for additional Logitech profile formats are very welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Contributions, bug reports, translations, and PRs adding support for additional Logitech profile formats are very welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 Licensed under the [MIT License](LICENSE).
 

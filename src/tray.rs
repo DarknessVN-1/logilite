@@ -1,4 +1,5 @@
 use crate::icon::{render_battery_icon, BatteryIcon};
+use crate::monitor::picture::PROFILE_NAMES as MONITOR_PROFILE_NAMES;
 use crate::mouse::profile::{report_rate_hz, LightforceMode, SurfaceMode, REPORT_RATES_HZ};
 use crate::win32::{
     self, AppendMenuW, CreateBitmap, CreateDIBSection, CreateIconIndirect, CreatePopupMenu,
@@ -30,9 +31,12 @@ pub const WM_LOGILITE_QUIT: UINT = WM_APP + 44;
 
 const TIMER_TOPOLOGY_RECONCILE: usize = 1;
 const TIMER_RETRY_TRAY_ADD: usize = 2;
+const TIMER_DISPLAY_RECONCILE: usize = 3;
+const DISPLAY_SETTLE_MS: UINT = 2000;
 
 const CMD_PROFILE_BASE: usize = 1001; // 1001..=1005
 const CMD_KB_PROFILE_BASE: usize = 1100; // 1100..=1103
+const CMD_MONITOR_PROFILE_BASE: usize = 1200;
 const CMD_RATE_BASE: usize = 2000; // 2000..=2006
 const CMD_SURFACE_BASE: usize = 2500; // 2500=Auto, 2501=On, 2502=Off
 const CMD_LIGHTFORCE_BASE: usize = 2510; // 2510=OpticalOnly, 2511=Hybrid
@@ -52,10 +56,12 @@ pub enum TrayAction {
     ShowWindow,
     SwitchProfile(u8),
     SwitchKeyboardProfile(u8),
+    ApplyMonitorProfile(usize),
     QuickSetPollingRate(u8),
     SetSurfaceMode(SurfaceMode),
     SetLightforceMode(LightforceMode),
     HardwareTopologyChanged,
+    DisplayChanged,
     RefreshNow,
     ToggleAutostart(bool),
     Quit,
@@ -89,6 +95,8 @@ pub struct TrayViewState {
     pub kb_profile_count: u8,
     pub kb_profile_names: [String; 4],
     pub kb_rate_label: String,
+    pub monitor_connected: bool,
+    pub monitor_active_profile: usize,
 }
 
 impl Default for TrayViewState {
@@ -116,6 +124,8 @@ impl Default for TrayViewState {
                 "Profile 4".into(),
             ],
             kb_rate_label: "8000 Hz".into(),
+            monitor_connected: false,
+            monitor_active_profile: 0,
         }
     }
 }
@@ -338,6 +348,14 @@ unsafe extern "system" fn tray_wnd_proc(
             0
         }
         WM_LOGILITE_UPDATE | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            if msg == WM_DISPLAYCHANGE {
+                SetTimer(
+                    hwnd,
+                    TIMER_DISPLAY_RECONCILE,
+                    DISPLAY_SETTLE_MS,
+                    std::ptr::null(),
+                );
+            }
             if !ctx_ptr.is_null() {
                 refresh_tray_icon(hwnd, &mut *ctx_ptr);
             }
@@ -352,6 +370,7 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_LOGILITE_QUIT => {
             KillTimer(hwnd, TIMER_TOPOLOGY_RECONCILE);
             KillTimer(hwnd, TIMER_RETRY_TRAY_ADD);
+            KillTimer(hwnd, TIMER_DISPLAY_RECONCILE);
             if !ctx_ptr.is_null() {
                 remove_tray_icon(hwnd, &mut *ctx_ptr);
             }
@@ -381,6 +400,11 @@ unsafe extern "system" fn tray_wnd_proc(
                 if !ctx_ptr.is_null() {
                     ((*ctx_ptr).on_action)(TrayAction::HardwareTopologyChanged);
                 }
+            } else if w_param == TIMER_DISPLAY_RECONCILE {
+                KillTimer(hwnd, TIMER_DISPLAY_RECONCILE);
+                if !ctx_ptr.is_null() {
+                    ((*ctx_ptr).on_action)(TrayAction::DisplayChanged);
+                }
             } else if w_param == TIMER_RETRY_TRAY_ADD {
                 KillTimer(hwnd, TIMER_RETRY_TRAY_ADD);
                 if !ctx_ptr.is_null() && !(*ctx_ptr).icon_added {
@@ -403,6 +427,7 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_TOPOLOGY_RECONCILE);
             KillTimer(hwnd, TIMER_RETRY_TRAY_ADD);
+            KillTimer(hwnd, TIMER_DISPLAY_RECONCILE);
             if !ctx_ptr.is_null() {
                 remove_tray_icon(hwnd, &mut *ctx_ptr);
             }
@@ -624,6 +649,28 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
         }
     }
 
+    if snap.monitor_connected {
+        let monitor_sub = CreatePopupMenu();
+        if !monitor_sub.is_null() {
+            for (idx, name) in MONITOR_PROFILE_NAMES.iter().enumerate() {
+                let w = win32::to_wide_null(name);
+                let flags = if idx == snap.monitor_active_profile {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                AppendMenuW(
+                    monitor_sub,
+                    flags,
+                    CMD_MONITOR_PROFILE_BASE + idx,
+                    w.as_ptr(),
+                );
+            }
+            let lbl = win32::to_wide_null("Profile Màn hình");
+            AppendMenuW(hmenu, MF_POPUP, monitor_sub as usize, lbl.as_ptr());
+        }
+    }
+
     if snap.connected && (snap.supported_rate_mask & 0x7F) != 0 {
         let rate_sub = CreatePopupMenu();
         if !rate_sub.is_null() {
@@ -733,6 +780,12 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
     } else if (CMD_KB_PROFILE_BASE..CMD_KB_PROFILE_BASE + 4).contains(&cmd) {
         let idx = (cmd - CMD_KB_PROFILE_BASE) as u8;
         (ctx.on_action)(TrayAction::SwitchKeyboardProfile(idx));
+    } else if (CMD_MONITOR_PROFILE_BASE..CMD_MONITOR_PROFILE_BASE + MONITOR_PROFILE_NAMES.len())
+        .contains(&cmd)
+    {
+        (ctx.on_action)(TrayAction::ApplyMonitorProfile(
+            cmd - CMD_MONITOR_PROFILE_BASE,
+        ));
     } else if (CMD_RATE_BASE..CMD_RATE_BASE + 7).contains(&cmd) {
         let rate_idx = (cmd - CMD_RATE_BASE) as u8;
         (ctx.on_action)(TrayAction::QuickSetPollingRate(rate_idx));

@@ -1,4 +1,5 @@
 pub mod keyboard_views;
+pub mod monitor_views;
 pub mod mouse_views;
 pub mod theme;
 pub mod widgets;
@@ -15,6 +16,8 @@ use crate::keyboard::protocol::{
     MAX_LAYERS,
 };
 use crate::keyboard::worker::{KbCommand, KeyboardSnapshot};
+use crate::monitor::picture::{preset_label, MonitorState, PROFILE_NAMES};
+use crate::monitor::worker::{MonitorCommand, MonitorSnapshot};
 use crate::mouse::device::{DeviceSnapshot, HwCommand};
 use crate::mouse::profile::{report_rate_hz, OnboardProfile, ProfileDirectory};
 use crate::win32;
@@ -30,6 +33,14 @@ use widgets::*;
 pub enum ActiveDevice {
     Mouse,
     Keyboard,
+    Monitor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorTab {
+    Picture,
+    Gaming,
+    System,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +80,7 @@ pub enum AdvKeySubMode {
 pub enum UiOutputAction {
     Mouse(HwCommand),
     Keyboard(KbCommand),
+    Monitor(MonitorCommand),
     SaveConfig(AppConfig),
     SetLiveTravel(bool),
     SetAutostart(bool),
@@ -139,6 +151,15 @@ pub struct AppUiState {
     pub confirm_restore_kb: Option<Instant>,
     pub force_sync_next_kb_snapshot: bool,
 
+    pub monitor_tab: MonitorTab,
+    pub mon_snap: MonitorSnapshot,
+    pub mon_draft: MonitorState,
+    pub mon_edited_at: Option<Instant>,
+    pub busy_monitor: bool,
+    pub confirm_restore_monitor: Option<Instant>,
+    monitor_needs_refresh: bool,
+    monitor_command_pending: bool,
+
     // Shared telemetry / persistence
     pub daemon_private_bytes: u64,
     pub daemon_working_set: u64,
@@ -157,11 +178,12 @@ impl Default for AppUiState {
 impl AppUiState {
     pub fn new() -> Self {
         let cfg = config::load_config();
-        let active_device = if cfg.last_device == 1 {
-            ActiveDevice::Keyboard
-        } else {
-            ActiveDevice::Mouse
+        let active_device = match cfg.last_device {
+            1 => ActiveDevice::Keyboard,
+            2 => ActiveDevice::Monitor,
+            _ => ActiveDevice::Mouse,
         };
+        let mon_snap = MonitorSnapshot::default();
         let kb_snap = KeyboardSnapshot::default();
         let kb_draft_func = kb_snap.func.clone();
         let kb_draft_triggers = kb_snap.triggers.clone();
@@ -222,6 +244,14 @@ impl AppUiState {
             busy_keyboard: false,
             confirm_restore_kb: None,
             force_sync_next_kb_snapshot: false,
+            monitor_tab: MonitorTab::Picture,
+            mon_draft: mon_snap.state,
+            mon_snap,
+            mon_edited_at: None,
+            busy_monitor: false,
+            confirm_restore_monitor: None,
+            monitor_needs_refresh: true,
+            monitor_command_pending: false,
             daemon_private_bytes: 0,
             daemon_working_set: 0,
             toast: None,
@@ -354,6 +384,45 @@ impl AppUiState {
         if !busy {
             self.force_sync_next_kb_snapshot = false;
         }
+    }
+
+    pub fn set_monitor_busy(&mut self, busy: bool) {
+        self.busy_monitor = busy;
+        if !busy && self.monitor_command_pending {
+            self.monitor_command_pending = false;
+            self.mon_edited_at = None;
+        }
+        self.sync_monitor_draft();
+    }
+
+    fn sync_monitor_draft(&mut self) -> Option<Duration> {
+        if let Some(at) = self.mon_edited_at {
+            let elapsed = at.elapsed();
+            if self.busy_monitor || elapsed < MONITOR_EDIT_HOLD {
+                return Some(MONITOR_EDIT_HOLD.saturating_sub(elapsed));
+            }
+            self.mon_edited_at = None;
+        }
+        self.mon_draft = self.mon_snap.state;
+        None
+    }
+
+    pub fn busy_monitor_blocks_input(&self) -> bool {
+        self.monitor_command_pending
+    }
+
+    pub fn monitor_differs_from_profile(&self) -> bool {
+        let snap = &self.mon_snap;
+        snap.connected
+            && snap
+                .profiles
+                .get(snap.active_profile)
+                .is_some_and(|profile| !profile.matches(&self.mon_draft.picture))
+    }
+
+    pub fn apply_monitor_snapshot(&mut self, snap: MonitorSnapshot) {
+        self.mon_snap = snap;
+        self.sync_monitor_draft();
     }
 
     pub fn select_mouse_slot(&mut self, slot: u8) {
@@ -607,6 +676,14 @@ impl AppUiState {
             }
         }
 
+        if let Some(remaining) = self.sync_monitor_draft() {
+            ctx.request_repaint_after(remaining + Duration::from_millis(20));
+        }
+        if self.active_device == ActiveDevice::Monitor && self.monitor_needs_refresh {
+            self.monitor_needs_refresh = false;
+            actions.push(UiOutputAction::Monitor(MonitorCommand::RefreshAll));
+        }
+
         if self.kb_live_travel_enabled
             && (self.active_device != ActiveDevice::Keyboard
                 || self.kb_tab != KeyboardTab::ActuationRt)
@@ -628,6 +705,13 @@ impl AppUiState {
                 ActiveDevice::Keyboard if self.kb_snap.connected && !self.busy_keyboard => {
                     self.trigger_kb_save(&mut actions);
                 }
+                ActiveDevice::Monitor
+                    if self.monitor_differs_from_profile() && !self.busy_monitor =>
+                {
+                    actions.push(UiOutputAction::Monitor(MonitorCommand::SaveProfile(
+                        self.mon_snap.active_profile,
+                    )));
+                }
                 _ => {}
             }
         }
@@ -638,7 +722,13 @@ impl AppUiState {
             .show_separator_line(false)
             .frame(Frame::new().fill(BG_RAIL))
             .show(ctx, |ui| {
-                self.render_left_rail(ui, &mut actions);
+                let rail_height = ui.available_height();
+                egui::ScrollArea::vertical()
+                    .id_salt("logilite_rail_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.render_left_rail(ui, rail_height, &mut actions);
+                    });
             });
 
         egui::TopBottomPanel::bottom("logilite_footer")
@@ -707,14 +797,41 @@ impl AppUiState {
                                 keyboard_views::render_kb_system(self, ui, &mut actions);
                             }
                         },
+                        ActiveDevice::Monitor => match self.monitor_tab {
+                            MonitorTab::Picture => {
+                                monitor_views::render_picture(self, ui, &mut actions);
+                            }
+                            MonitorTab::Gaming => {
+                                monitor_views::render_gaming(self, ui, &mut actions);
+                            }
+                            MonitorTab::System => {
+                                monitor_views::render_system(self, ui, &mut actions);
+                            }
+                        },
                     });
             });
+
+        if actions.iter().any(|action| {
+            matches!(action, UiOutputAction::Monitor(cmd) if match cmd {
+                MonitorCommand::Set(setting) => setting.changes_preset(),
+                MonitorCommand::RefreshAll => false,
+                _ => true,
+            })
+        }) {
+            self.monitor_command_pending = true;
+        }
 
         actions
     }
 
-    fn render_left_rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiOutputAction>) {
+    fn render_left_rail(
+        &mut self,
+        ui: &mut egui::Ui,
+        rail_height: f32,
+        actions: &mut Vec<UiOutputAction>,
+    ) {
         let inner = Margin::symmetric(14, 16);
+        let content_height = rail_height - inner.sum().y;
         Frame::new().inner_margin(inner).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (mark, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
@@ -793,6 +910,31 @@ impl AppUiState {
                 self.mark_config_dirty();
             }
 
+            ui.add_space(6.0);
+
+            let monitor_sub = if self.mon_snap.connected {
+                format!(
+                    "{} Hz · {}",
+                    self.mon_snap.refresh_hz,
+                    preset_label(self.mon_draft.picture.preset)
+                )
+            } else {
+                "Chưa kết nối".into()
+            };
+            if device_switcher_card(
+                ui,
+                self.active_device == ActiveDevice::Monitor,
+                self.mon_snap.connected,
+                &self.mon_snap.model,
+                &monitor_sub,
+                None,
+            ) {
+                self.monitor_needs_refresh = self.active_device != ActiveDevice::Monitor;
+                self.active_device = ActiveDevice::Monitor;
+                self.config.last_device = 2;
+                self.mark_config_dirty();
+            }
+
             ui.add_space(14.0);
 
             match self.active_device {
@@ -821,15 +963,27 @@ impl AppUiState {
                         }
                     }
                 }
+                ActiveDevice::Monitor => {
+                    for (icon, label, tab) in [
+                        (NavIcon::Screen, "Hình ảnh", MonitorTab::Picture),
+                        (NavIcon::Sensor, "Chơi game", MonitorTab::Gaming),
+                        (NavIcon::Settings, "Hệ thống", MonitorTab::System),
+                    ] {
+                        if nav_rail_item(ui, icon, label, self.monitor_tab == tab) {
+                            self.monitor_tab = tab;
+                        }
+                    }
+                }
             }
 
             // Bottom Onboard Profile Drawer
-            let avail_h = ui.available_height();
+            let avail_h = content_height - ui.min_rect().height();
             let needed = match self.active_device {
                 ActiveDevice::Mouse => 212.0,
                 ActiveDevice::Keyboard => {
                     34.0 + 38.0 * f32::from(self.kb_snap.profile_count.clamp(1, 4))
                 }
+                ActiveDevice::Monitor => 34.0 + 38.0 * PROFILE_NAMES.len() as f32,
             };
             if avail_h > needed {
                 ui.add_space(avail_h - needed);
@@ -837,7 +991,11 @@ impl AppUiState {
                 ui.add_space(10.0);
             }
 
-            ui.label(sb_text("Profile trên thiết bị", 12.0, TEXT_MUTED));
+            let profiles_title = match self.active_device {
+                ActiveDevice::Monitor => "Profile màn hình",
+                _ => "Profile trên thiết bị",
+            };
+            ui.label(sb_text(profiles_title, 12.0, TEXT_MUTED));
             ui.add_space(2.0);
 
             match self.active_device {
@@ -942,13 +1100,36 @@ impl AppUiState {
                         }
                     }
                 }
+                ActiveDevice::Monitor => {
+                    for (idx, name) in PROFILE_NAMES.iter().enumerate() {
+                        let is_cur = self.mon_snap.active_profile == idx;
+                        if profile_rail_row(
+                            ui,
+                            &format!("P{}", idx + 1),
+                            name,
+                            preset_label(self.mon_snap.profiles[idx].preset),
+                            is_cur,
+                            true,
+                        ) && self.mon_snap.connected
+                            && !self.busy_monitor
+                            && (!is_cur || self.monitor_differs_from_profile())
+                            && self.confirm_discard(
+                                self.monitor_differs_from_profile(),
+                                "Profile hiện tại đã chỉnh mà chưa lưu. Nhấn lần nữa để bỏ thay đổi.",
+                            )
+                        {
+                            actions
+                                .push(UiOutputAction::Monitor(MonitorCommand::ApplyProfile(idx)));
+                        }
+                    }
+                }
             }
         });
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiOutputAction>) {
         ui.horizontal_centered(|ui| {
-            let (title, profile) = match self.active_device {
+            let (title, profile): (&str, &str) = match self.active_device {
                 ActiveDevice::Mouse => (
                     match self.mouse_tab {
                         MouseTab::DpiSensor => "Cảm biến & DPI",
@@ -968,6 +1149,17 @@ impl AppUiState {
                         KeyboardTab::KeyboardSystem => "Hệ thống",
                     },
                     &self.config.kb_profile_names[(self.kb_snap.active_profile as usize).min(3)],
+                ),
+                ActiveDevice::Monitor => (
+                    match self.monitor_tab {
+                        MonitorTab::Picture => "Hình ảnh",
+                        MonitorTab::Gaming => "Chơi game",
+                        MonitorTab::System => "Hệ thống",
+                    },
+                    PROFILE_NAMES
+                        .get(self.mon_snap.active_profile)
+                        .copied()
+                        .unwrap_or_default(),
                 ),
             };
             ui.label(sb_text(title, 20.0, TEXT_PRIMARY));
@@ -992,18 +1184,30 @@ impl AppUiState {
                         self.busy_keyboard,
                         "Lưu vào phím",
                     ),
+                    ActiveDevice::Monitor => (
+                        self.monitor_differs_from_profile(),
+                        self.mon_snap.connected,
+                        self.busy_monitor && self.mon_edited_at.is_none(),
+                        "Lưu vào profile",
+                    ),
                 };
                 let can_save = dirty && connected && !busy;
                 if action_button_primary(ui, can_save, save_label, 126.0) {
                     match self.active_device {
                         ActiveDevice::Mouse => self.trigger_mouse_save(actions),
                         ActiveDevice::Keyboard => self.trigger_kb_save(actions),
+                        ActiveDevice::Monitor => actions.push(UiOutputAction::Monitor(
+                            MonitorCommand::SaveProfile(self.mon_snap.active_profile),
+                        )),
                     }
                 }
                 if dirty && action_button_secondary(ui, !busy, "Hủy", 54.0) {
                     match self.active_device {
                         ActiveDevice::Mouse => self.discard_mouse_draft(),
                         ActiveDevice::Keyboard => self.discard_kb_draft(),
+                        ActiveDevice::Monitor => actions.push(UiOutputAction::Monitor(
+                            MonitorCommand::ApplyProfile(self.mon_snap.active_profile),
+                        )),
                     }
                 }
                 if action_button_secondary(ui, !busy, "Đọc lại", 78.0) {
@@ -1015,6 +1219,9 @@ impl AppUiState {
                         ActiveDevice::Keyboard => {
                             self.force_sync_next_kb_snapshot = true;
                             actions.push(UiOutputAction::Keyboard(KbCommand::RefreshAll));
+                        }
+                        ActiveDevice::Monitor => {
+                            actions.push(UiOutputAction::Monitor(MonitorCommand::RefreshAll));
                         }
                     }
                 }
@@ -1138,6 +1345,7 @@ impl AppUiState {
 
 const CHARGING_BLUE: Color32 = Color32::from_rgb(96, 165, 250);
 const RAIL_WIDTH: f32 = 248.0;
+const MONITOR_EDIT_HOLD: Duration = Duration::from_millis(900);
 const CONFIRM_DISCARD_WINDOW: Duration = Duration::from_secs(4);
 
 fn device_switcher_card(
@@ -1272,6 +1480,7 @@ enum NavIcon {
     Layers,
     Keys,
     Light,
+    Screen,
 }
 
 fn paint_nav_icon(painter: &egui::Painter, icon: NavIcon, c: Pos2, color: Color32) {
@@ -1330,6 +1539,11 @@ fn paint_nav_icon(painter: &egui::Painter, icon: NavIcon, c: Pos2, color: Color3
                 painter.circle_filled(c + Vec2::new(x, -2.0), 1.1, color);
             }
             line(-4.0, 2.5, 4.0, 2.5);
+        }
+        NavIcon::Screen => {
+            frame(17.0, 11.0, 2, Vec2::new(0.0, -2.0));
+            line(0.0, 3.5, 0.0, 7.0);
+            line(-4.5, 7.0, 4.5, 7.0);
         }
         NavIcon::Light => {
             painter.circle_stroke(c, 3.5, stroke);
@@ -1556,6 +1770,74 @@ mod tests {
         raw[DEFAULT_SECTOR_SIZE - 2] = crc[0];
         raw[DEFAULT_SECTOR_SIZE - 1] = crc[1];
         OnboardProfile::from_bytes(slot, raw).unwrap()
+    }
+
+    fn connected_monitor() -> MonitorSnapshot {
+        let mut snap = MonitorSnapshot {
+            connected: true,
+            ..Default::default()
+        };
+        snap.state.picture = snap.profiles[0];
+        snap
+    }
+
+    #[test]
+    fn test_monitor_slider_is_not_pulled_back_by_an_older_snapshot() {
+        let mut ui = AppUiState::new();
+        ui.apply_monitor_snapshot(connected_monitor());
+        assert!(!ui.monitor_differs_from_profile());
+
+        ui.mon_draft.picture.brightness = 33;
+        ui.mon_edited_at = Some(Instant::now());
+        ui.set_monitor_busy(true);
+        ui.apply_monitor_snapshot(connected_monitor());
+        ui.set_monitor_busy(false);
+        assert_eq!(ui.mon_draft.picture.brightness, 33);
+        assert!(ui.monitor_differs_from_profile());
+
+        ui.mon_edited_at = Instant::now().checked_sub(MONITOR_EDIT_HOLD);
+        ui.sync_monitor_draft();
+        assert_eq!(ui.mon_draft, ui.mon_snap.state);
+    }
+
+    #[test]
+    fn test_monitor_preset_change_shows_new_values_as_soon_as_it_finishes() {
+        let mut ui = AppUiState::new();
+        ui.apply_monitor_snapshot(connected_monitor());
+        ui.mon_draft.picture.preset = 7;
+        ui.mon_edited_at = Some(Instant::now());
+        ui.monitor_command_pending = true;
+        ui.set_monitor_busy(true);
+        let mut next = connected_monitor();
+        next.state.picture = next.profiles[1];
+        next.active_profile = 1;
+        ui.apply_monitor_snapshot(next.clone());
+        ui.set_monitor_busy(false);
+        assert_eq!(ui.mon_draft, next.state);
+        assert!(!ui.busy_monitor_blocks_input());
+        assert!(!ui.monitor_differs_from_profile());
+    }
+
+    #[test]
+    fn test_monitor_pages_render_in_every_state() {
+        let ctx = egui::Context::default();
+        configure_fonts_and_style(&ctx);
+        let mut ui = AppUiState::new();
+        ui.active_device = ActiveDevice::Monitor;
+        let mut hdr = connected_monitor();
+        hdr.state.hdr = true;
+        let mut srgb = connected_monitor();
+        srgb.state.picture.preset = 3;
+        for snap in [MonitorSnapshot::default(), connected_monitor(), hdr, srgb] {
+            ui.apply_monitor_snapshot(snap);
+            for tab in [MonitorTab::Picture, MonitorTab::Gaming, MonitorTab::System] {
+                ui.monitor_tab = tab;
+                let output = ctx.run(egui::RawInput::default(), |ctx| {
+                    ui.render(ctx);
+                });
+                assert!(!output.shapes.is_empty());
+            }
+        }
     }
 
     #[test]

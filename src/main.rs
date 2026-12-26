@@ -4,11 +4,13 @@ use logilite::config::{self, AppConfig};
 use logilite::ipc::{self, IpcClient, IpcEvent, IpcRequest, SyncPipeHandle};
 use logilite::keyboard::layout::polling_rate_label;
 use logilite::keyboard::worker::{KbCommand, KbEvent, KeyboardSnapshot, KeyboardWorker};
+use logilite::monitor::worker::{MonitorCommand, MonitorEvent, MonitorSnapshot, MonitorWorker};
 use logilite::mouse::device::{DeviceSnapshot, HardwareWorker, HwCommand, HwEvent};
 use logilite::mouse::profile::report_rate_hz;
 use logilite::tray::{self, TrayAction, TrayController, TrayProfileItem, TrayViewState};
 use logilite::ui::{
-    configure_fonts_and_style, ActiveDevice, AppUiState, KeyboardTab, MouseTab, UiOutputAction,
+    configure_fonts_and_style, ActiveDevice, AppUiState, KeyboardTab, MonitorTab, MouseTab,
+    UiOutputAction,
 };
 use logilite::win32::{
     self, CloseHandle, CreateMutexW, GetLastError, ERROR_ALREADY_EXISTS, HANDLE,
@@ -50,6 +52,8 @@ fn parse_device_arg(args: &[String]) -> Option<ActiveDevice> {
             } else if v.eq_ignore_ascii_case("keyboard") || v.eq_ignore_ascii_case("kb") || v == "1"
             {
                 Some(ActiveDevice::Keyboard)
+            } else if v.eq_ignore_ascii_case("monitor") || v == "2" {
+                Some(ActiveDevice::Monitor)
             } else {
                 None
             }
@@ -65,6 +69,7 @@ fn parse_tab_arg(args: &[String]) -> Option<String> {
 fn build_tray_state(
     mouse_snap: &DeviceSnapshot,
     kb_snap: &KeyboardSnapshot,
+    monitor_snap: &MonitorSnapshot,
     cfg: &AppConfig,
 ) -> TrayViewState {
     let mut items = Vec::new();
@@ -146,6 +151,8 @@ fn build_tray_state(
         kb_profile_count: kb_snap.profile_count.clamp(1, 4),
         kb_profile_names: cfg.kb_profile_names.clone(),
         kb_rate_label: polling_rate_label(kb_snap.func.polling_rate_code).to_string(),
+        monitor_connected: monitor_snap.connected,
+        monitor_active_profile: monitor_snap.active_profile,
     }
 }
 
@@ -156,6 +163,7 @@ fn build_tray_state(
 enum DaemonMsg {
     Mouse(HwEvent),
     Keyboard(KbEvent),
+    Monitor(MonitorEvent),
     Tray(TrayAction),
     Ipc(IpcRequest),
     ClientDisconnected,
@@ -250,7 +258,8 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
     let mut cfg = config::load_config();
     let mut mouse_snap = DeviceSnapshot::default();
     let mut kb_snap = KeyboardSnapshot::default();
-    let mut last_tray = build_tray_state(&mouse_snap, &kb_snap, &cfg);
+    let mut monitor_snap = MonitorSnapshot::default();
+    let mut last_tray = build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
 
     let (tx, rx) = mpsc::channel::<DaemonMsg>();
 
@@ -262,6 +271,11 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
     let tx_kb = tx.clone();
     let mut kb_worker = KeyboardWorker::spawn(move |ev| {
         let _ = tx_kb.send(DaemonMsg::Keyboard(ev));
+    });
+
+    let tx_monitor = tx.clone();
+    let mut monitor_worker = MonitorWorker::spawn(move |ev| {
+        let _ = tx_monitor.send(DaemonMsg::Monitor(ev));
     });
 
     let tx_tray = tx.clone();
@@ -380,7 +394,8 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                         }) {
                             kb_worker.send(KbCommand::SetDebugLiveTravel(false));
                         }
-                        let next_tray = build_tray_state(&mouse_snap, &kb_snap, &cfg);
+                        let next_tray =
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -399,7 +414,8 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                         let _ = send_ipc_if_connected(&active_client, || {
                             IpcEvent::MouseSnapshot(Box::new(mouse_snap.clone()))
                         });
-                        let next_tray = build_tray_state(&mouse_snap, &kb_snap, &cfg);
+                        let next_tray =
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -423,7 +439,8 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                         }) {
                             kb_worker.send(KbCommand::SetDebugLiveTravel(false));
                         }
-                        let next_tray = build_tray_state(&mouse_snap, &kb_snap, &cfg);
+                        let next_tray =
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -452,6 +469,29 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                         let _ = send_ipc_if_connected(&active_client, || IpcEvent::KeyboardBusy(b));
                     }
                 },
+                DaemonMsg::Monitor(monitor_ev) => match monitor_ev {
+                    MonitorEvent::Snapshot(snap) => {
+                        monitor_snap = *snap;
+                        let _ = send_ipc_if_connected(&active_client, || {
+                            IpcEvent::MonitorSnapshot(Box::new(monitor_snap.clone()))
+                        });
+                        let next_tray =
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
+                        if next_tray != last_tray {
+                            last_tray = next_tray.clone();
+                            tray_ctrl.update(next_tray);
+                        }
+                    }
+                    MonitorEvent::Toast { is_error, message } => {
+                        let _ = send_ipc_if_connected(&active_client, || IpcEvent::StatusToast {
+                            is_error,
+                            message,
+                        });
+                    }
+                    MonitorEvent::Busy(b) => {
+                        let _ = send_ipc_if_connected(&active_client, || IpcEvent::MonitorBusy(b));
+                    }
+                },
                 DaemonMsg::Tray(act) => match act {
                     TrayAction::ShowWindow => focus_or_spawn_ui(&[]),
                     TrayAction::SwitchProfile(slot) => {
@@ -459,6 +499,12 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                     }
                     TrayAction::SwitchKeyboardProfile(idx) => {
                         kb_worker.send(KbCommand::SwitchProfile(idx));
+                    }
+                    TrayAction::ApplyMonitorProfile(idx) => {
+                        monitor_worker.send(MonitorCommand::ApplyProfile(idx));
+                    }
+                    TrayAction::DisplayChanged => {
+                        monitor_worker.send(MonitorCommand::ReconcileConnection);
                     }
                     TrayAction::QuickSetPollingRate(idx) => {
                         mouse_worker.send(HwCommand::QuickSetPollingRate(idx));
@@ -472,10 +518,12 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                     TrayAction::HardwareTopologyChanged => {
                         mouse_worker.send(HwCommand::ReconcileConnection);
                         kb_worker.send(KbCommand::ReconcileConnection);
+                        monitor_worker.send(MonitorCommand::ReconcileConnection);
                     }
                     TrayAction::RefreshNow => {
                         mouse_worker.send(HwCommand::RefreshAll);
                         kb_worker.send(KbCommand::RefreshAll);
+                        monitor_worker.send(MonitorCommand::RefreshAll);
                     }
                     TrayAction::ToggleAutostart(enable) => {
                         broadcast_autostart_change(&active_client, enable);
@@ -492,6 +540,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                             &IpcEvent::FullState {
                                 mouse: Box::new(mouse_snap.clone()),
                                 keyboard: Box::new(kb_snap.clone()),
+                                monitor: Box::new(monitor_snap.clone()),
                                 config: cfg.clone(),
                                 daemon_private_bytes: priv_b,
                                 daemon_working_set: ws_b,
@@ -507,6 +556,9 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                     }
                     IpcRequest::Keyboard(cmd) => {
                         kb_worker.send(cmd);
+                    }
+                    IpcRequest::Monitor(cmd) => {
+                        monitor_worker.send(cmd);
                     }
                     IpcRequest::SaveConfig(next_cfg) => {
                         cfg = next_cfg;
@@ -524,7 +576,8 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                                 &IpcEvent::ConfigUpdated(cfg.clone()),
                             );
                         }
-                        let next_tray = build_tray_state(&mouse_snap, &kb_snap, &cfg);
+                        let next_tray =
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -567,6 +620,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
     ipc::signal_event(stop_ev.0);
     mouse_worker.shutdown();
     kb_worker.shutdown();
+    monitor_worker.shutdown();
     tray_ctrl.shutdown();
     let _ = ipc_handle.join();
     ipc::close_handle(stop_ev.0);
@@ -630,6 +684,13 @@ impl UiApp {
                         "3" | "rgb" => KeyboardTab::LightingRgb,
                         "4" | "kbsys" | "system" => KeyboardTab::KeyboardSystem,
                         _ => KeyboardTab::ActuationRt,
+                    };
+                }
+                ActiveDevice::Monitor => {
+                    ui_state.monitor_tab = match tab {
+                        "1" | "gaming" => MonitorTab::Gaming,
+                        "2" | "system" => MonitorTab::System,
+                        _ => MonitorTab::Picture,
                     };
                 }
             }
@@ -909,6 +970,9 @@ impl UiApp {
                 UiOutputAction::Keyboard(cmd) => {
                     let _ = self.ipc.send(&IpcRequest::Keyboard(cmd));
                 }
+                UiOutputAction::Monitor(cmd) => {
+                    let _ = self.ipc.send(&IpcRequest::Monitor(cmd));
+                }
                 UiOutputAction::SaveConfig(cfg) => {
                     let _ = self.ipc.send(&IpcRequest::SaveConfig(cfg));
                 }
@@ -950,6 +1014,7 @@ impl ApplicationHandler<UiUserEvent> for UiApp {
                     IpcEvent::FullState {
                         mouse,
                         keyboard,
+                        monitor,
                         config,
                         daemon_private_bytes,
                         daemon_working_set,
@@ -957,6 +1022,7 @@ impl ApplicationHandler<UiUserEvent> for UiApp {
                         self.ui_state.apply_config(config);
                         self.ui_state.apply_mouse_snapshot(*mouse);
                         self.ui_state.apply_keyboard_snapshot(*keyboard);
+                        self.ui_state.apply_monitor_snapshot(*monitor);
                         self.ui_state.daemon_private_bytes = daemon_private_bytes;
                         self.ui_state.daemon_working_set = daemon_working_set;
                     }
@@ -965,6 +1031,12 @@ impl ApplicationHandler<UiUserEvent> for UiApp {
                     }
                     IpcEvent::KeyboardSnapshot(kb) => {
                         self.ui_state.apply_keyboard_snapshot(*kb);
+                    }
+                    IpcEvent::MonitorSnapshot(monitor) => {
+                        self.ui_state.apply_monitor_snapshot(*monitor);
+                    }
+                    IpcEvent::MonitorBusy(b) => {
+                        self.ui_state.set_monitor_busy(b);
                     }
                     IpcEvent::MouseBusy(b) => {
                         self.ui_state.set_mouse_busy(b);

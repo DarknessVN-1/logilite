@@ -159,7 +159,7 @@ fn make_unique_tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{}.{}.{}.tmp", base, std::process::id(), seq))
 }
 
-fn write_string_atomic(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_string_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
             format!(

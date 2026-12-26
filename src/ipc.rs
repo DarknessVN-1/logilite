@@ -2,6 +2,7 @@
 
 use crate::config::AppConfig;
 use crate::keyboard::worker::{KbCommand, KeyboardSnapshot};
+use crate::monitor::worker::{MonitorCommand, MonitorSnapshot};
 use crate::mouse::device::{DeviceSnapshot, HwCommand};
 use crate::win32::{
     self, CancelIoEx, CloseHandle, ConnectNamedPipe, CreateEventW, CreateFileW, CreateNamedPipeW,
@@ -25,6 +26,7 @@ pub enum IpcRequest {
     FocusUi,
     Mouse(HwCommand),
     Keyboard(KbCommand),
+    Monitor(MonitorCommand),
     SaveConfig(AppConfig),
     SetLiveTravel(bool),
     SetAutostart(bool),
@@ -36,14 +38,17 @@ pub enum IpcEvent {
     FullState {
         mouse: Box<DeviceSnapshot>,
         keyboard: Box<KeyboardSnapshot>,
+        monitor: Box<MonitorSnapshot>,
         config: AppConfig,
         daemon_private_bytes: u64,
         daemon_working_set: u64,
     },
     MouseSnapshot(Box<DeviceSnapshot>),
     KeyboardSnapshot(Box<KeyboardSnapshot>),
+    MonitorSnapshot(Box<MonitorSnapshot>),
     MouseBusy(bool),
     KeyboardBusy(bool),
+    MonitorBusy(bool),
     ConfigUpdated(AppConfig),
     AutostartUpdated(bool),
     LiveTravel {

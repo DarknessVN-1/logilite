@@ -61,6 +61,9 @@ Khi chạy gọn dưới khay hệ thống (`~4 MB RAM`, `0% CPU`), LogiLite hi�
 ### Bàn phím MCHOSE Mix 87-III
 Cắm USB (`3837:300D`) để chỉnh hành trình và Rapid Trigger từng phím, SOCD / DKS / Mod-Tap / Toggle, cả 4 layer phím, macro, đèn RGB từng phím, tần số quét (1000 đến 8000 Hz) và profile. Ứng dụng lưu bản sao gốc trước lần ghi đầu tiên. Khi đổi tần số quét, bàn phím ngắt USB khoảng 1 giây và LogiLite tự chờ kết nối lại.
 
+### Màn hình ASUS TUF Gaming VG259Q5A
+Điều khiển qua DDC/CI trên chính dây HDMI/DisplayPort, không cần ASUS DisplayWidget Center: chế độ GameVisual, độ sáng, tương phản, độ bão hòa, nhiệt màu, OverDrive, Shadow Boost, ASCR, lọc ánh sáng xanh, tâm ngắm, bộ đếm FPS và loa. Có ba profile **Thường ngày** (chụp lại thiết lập đang dùng ở lần kết nối đầu), **Valorant** và **Xem phim**, đổi nhanh được từ menu khay. LogiLite lưu giá trị gốc của từng chế độ trước khi ghi và trả lại được bằng nút "Trả màn hình về ban đầu". Mới kiểm chứng trên VG259Q5A; nếu cắm nhiều màn hình ASUS, ứng dụng dùng màn hình đầu tiên trả lời. ELMB, VRR và VividPixel vẫn chỉnh trong menu của màn hình. LogiLite còn có hai phần tự làm: **đường cong màu** chạy trên card đồ họa (soi góc tối mà vẫn giữ màu đen, tăng độ sâu màu, giảm sáng dưới mức 0 của màn hình; tự gỡ khi thoát) và **tự đổi profile** khi mở Valorant hoặc trình phát phim (mặc định tắt, chỉ đọc tên tiến trình, không mở hay đụng vào tiến trình game).
+
 ---
 
 ## Danh sách chuột hỗ trợ & Mức độ tương thích

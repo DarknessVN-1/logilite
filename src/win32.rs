@@ -22,6 +22,8 @@ pub type HMENU = *mut c_void;
 pub type HBITMAP = *mut c_void;
 pub type HDC = *mut c_void;
 pub type HKEY = *mut c_void;
+pub type HMONITOR = *mut c_void;
+pub type MONITORENUMPROC = unsafe extern "system" fn(HMONITOR, HDC, *mut RECT, LPARAM) -> BOOL;
 pub type HGDIOBJ = *mut c_void;
 pub type HDEVINFO = *mut c_void;
 pub type PHIDP_PREPARSED_DATA = *mut c_void;
@@ -74,6 +76,8 @@ pub const WM_DEVICECHANGE: UINT = 0x0219;
 pub const WM_SETTINGCHANGE: UINT = 0x001A;
 pub const WM_DISPLAYCHANGE: UINT = 0x007E;
 pub const SM_CXSMICON: i32 = 49;
+pub const ENUM_CURRENT_SETTINGS: DWORD = 0xFFFF_FFFF;
+pub const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 pub const WM_CONTEXTMENU: UINT = 0x007B;
 pub const WM_APP: UINT = 0x8000;
@@ -281,6 +285,104 @@ pub struct PROCESS_MEMORY_COUNTERS_EX {
     pub private_usage: usize,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct RECT {
+    pub left: LONG,
+    pub top: LONG,
+    pub right: LONG,
+    pub bottom: LONG,
+}
+
+#[repr(C)]
+pub struct MONITORINFOEXW {
+    pub cb_size: DWORD,
+    pub rc_monitor: RECT,
+    pub rc_work: RECT,
+    pub dw_flags: DWORD,
+    pub sz_device: [u16; 32],
+}
+
+#[repr(C)]
+pub struct DISPLAY_DEVICEW {
+    pub cb: DWORD,
+    pub device_name: [u16; 32],
+    pub device_string: [u16; 128],
+    pub state_flags: DWORD,
+    pub device_id: [u16; 128],
+    pub device_key: [u16; 128],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DEVMODEW {
+    pub dm_device_name: [u16; 32],
+    pub dm_spec_version: WORD,
+    pub dm_driver_version: WORD,
+    pub dm_size: WORD,
+    pub dm_driver_extra: WORD,
+    pub dm_fields: DWORD,
+    pub dm_position: POINT,
+    pub dm_display_orientation: DWORD,
+    pub dm_display_fixed_output: DWORD,
+    pub dm_color: i16,
+    pub dm_duplex: i16,
+    pub dm_y_resolution: i16,
+    pub dm_tt_option: i16,
+    pub dm_collate: i16,
+    pub dm_form_name: [u16; 32],
+    pub dm_log_pixels: WORD,
+    pub dm_bits_per_pel: DWORD,
+    pub dm_pels_width: DWORD,
+    pub dm_pels_height: DWORD,
+    pub dm_display_flags: DWORD,
+    pub dm_display_frequency: DWORD,
+    pub dm_icm: [DWORD; 8],
+}
+
+#[repr(C)]
+pub struct PROCESSENTRY32W {
+    pub dw_size: DWORD,
+    pub cnt_usage: DWORD,
+    pub process_id: DWORD,
+    pub default_heap_id: usize,
+    pub module_id: DWORD,
+    pub cnt_threads: DWORD,
+    pub parent_process_id: DWORD,
+    pub pri_class_base: LONG,
+    pub dw_flags: DWORD,
+    pub sz_exe_file: [u16; 260],
+}
+
+#[repr(C, packed(1))]
+#[derive(Clone, Copy)]
+pub struct PHYSICAL_MONITOR {
+    pub handle: HANDLE,
+    pub description: [u16; 128],
+}
+
+#[link(name = "dxva2")]
+extern "system" {
+    pub fn GetNumberOfPhysicalMonitorsFromHMONITOR(
+        h_monitor: HMONITOR,
+        pdw_number: *mut DWORD,
+    ) -> BOOL;
+    pub fn GetPhysicalMonitorsFromHMONITOR(
+        h_monitor: HMONITOR,
+        dw_array_size: DWORD,
+        p_array: *mut PHYSICAL_MONITOR,
+    ) -> BOOL;
+    pub fn DestroyPhysicalMonitor(h_monitor: HANDLE) -> BOOL;
+    pub fn GetVCPFeatureAndVCPFeatureReply(
+        h_monitor: HANDLE,
+        code: u8,
+        code_type: *mut DWORD,
+        current: *mut DWORD,
+        maximum: *mut DWORD,
+    ) -> BOOL;
+    pub fn SetVCPFeature(h_monitor: HANDLE, code: u8, value: DWORD) -> BOOL;
+}
+
 #[link(name = "hid")]
 extern "system" {
     pub fn HidD_GetHidGuid(hid_guid: *mut GUID);
@@ -405,6 +507,9 @@ extern "system" {
         b_initial_owner: BOOL,
         lp_name: *const u16,
     ) -> HANDLE;
+    pub fn CreateToolhelp32Snapshot(dw_flags: DWORD, process_id: DWORD) -> HANDLE;
+    pub fn Process32FirstW(h_snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn Process32NextW(h_snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn GetLastError() -> DWORD;
     pub fn GetModuleHandleW(lp_module_name: *const u16) -> HMODULE;
     pub fn GetModuleFileNameW(h_module: HMODULE, lp_filename: *mut u16, n_size: DWORD) -> DWORD;
@@ -432,6 +537,24 @@ extern "system" {
         h_instance: HINSTANCE,
         lp_param: *mut c_void,
     ) -> HWND;
+    pub fn EnumDisplayMonitors(
+        hdc: HDC,
+        lprc_clip: *const RECT,
+        lpfn_enum: MONITORENUMPROC,
+        dw_data: LPARAM,
+    ) -> BOOL;
+    pub fn GetMonitorInfoW(h_monitor: HMONITOR, lpmi: *mut MONITORINFOEXW) -> BOOL;
+    pub fn EnumDisplayDevicesW(
+        lp_device: *const u16,
+        i_dev_num: DWORD,
+        lp_display_device: *mut DISPLAY_DEVICEW,
+        dw_flags: DWORD,
+    ) -> BOOL;
+    pub fn EnumDisplaySettingsW(
+        lpsz_device_name: *const u16,
+        i_mode_num: DWORD,
+        lp_dev_mode: *mut DEVMODEW,
+    ) -> BOOL;
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
     pub fn DefWindowProcW(hwnd: HWND, msg: UINT, w_param: WPARAM, l_param: LPARAM) -> LRESULT;
     pub fn GetMessageW(
@@ -506,6 +629,15 @@ extern "system" {
         n_bit_count: UINT,
         lp_bits: *const c_void,
     ) -> HBITMAP;
+    pub fn CreateDCW(
+        driver: *const u16,
+        device: *const u16,
+        port: *const u16,
+        dev_mode: *const DEVMODEW,
+    ) -> HDC;
+    pub fn DeleteDC(hdc: HDC) -> BOOL;
+    pub fn GetDeviceGammaRamp(hdc: HDC, ramp: *mut c_void) -> BOOL;
+    pub fn SetDeviceGammaRamp(hdc: HDC, ramp: *const c_void) -> BOOL;
     pub fn DeleteObject(ho: HGDIOBJ) -> BOOL;
 }
 

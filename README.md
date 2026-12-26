@@ -61,6 +61,9 @@ While running in the system tray (`~4 MB RAM`, `0% CPU`), LogiLite draws the **l
 ### MCHOSE Mix 87-III Keyboard
 Connect over USB (`3837:300D`) to edit per-key actuation and Rapid Trigger, SOCD / DKS / Mod-Tap / Toggle keys, all four key layers, macros, per-key RGB, polling rate (1000 to 8000 Hz), and profiles. A factory backup is saved before the first write. Changing the polling rate makes the keyboard drop off USB for about a second; LogiLite waits for it to come back.
 
+### ASUS TUF Gaming VG259Q5A monitor
+Controlled over DDC/CI through the HDMI/DisplayPort cable, without ASUS DisplayWidget Center: GameVisual mode, brightness, contrast, saturation, color temperature, OverDrive, Shadow Boost, ASCR, blue light filter, crosshair, FPS counter and speakers. Three profiles are included: **Thường ngày** (daily, captured from your settings on first connection), **Valorant** and **Xem phim** (movies), also available from the tray menu. LogiLite stores the original values of each mode before writing to it and can restore them all. Only the VG259Q5A has been verified; with several ASUS monitors attached, the first one that answers is used. ELMB, VRR and VividPixel stay in the monitor's own menu. LogiLite adds two features of its own: a **color curve** on the graphics card (lifts shadows while keeping pure black, deepens colors, dims below the monitor's minimum; removed on exit) and **automatic profile switching** when Valorant or a video player starts (off by default; it only reads process names and never opens the game process).
+
 ---
 
 ## Supported Mice & Compatibility Matrix
@@ -167,6 +170,7 @@ src/
 ├── config.rs      # JSON config, factory backups, profile export/import
 ├── win32.rs       # Raw Win32 bindings
 ├── mouse/         # HID++ 2.0 transport, device worker, Format 0x07 profile codec
+├── monitor/       # ASUS VG259Q5A DDC/CI control, profiles, and worker
 ├── keyboard/      # MCHOSE Mix 87-III transport, protocol, layout, and worker
 └── ui/            # Theme, widgets, mouse pages, keyboard pages
 ```

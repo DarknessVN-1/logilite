@@ -23,7 +23,11 @@ impl MonitorStore {
     pub fn seeded_from(current: PictureState) -> Self {
         Self {
             first_seen: current,
-            profiles: [current, PictureState::valorant(), PictureState::movie()],
+            profiles: [
+                current,
+                PictureState::valorant(&current),
+                PictureState::movie(&current),
+            ],
             active_profile: PROFILE_DAILY,
             originals: vec![current],
             tone: SoftTone::NEUTRAL,
@@ -33,8 +37,8 @@ impl MonitorStore {
 
     pub fn factory_profile(&self, idx: usize) -> PictureState {
         match idx {
-            PROFILE_VALORANT => PictureState::valorant(),
-            PROFILE_MOVIE => PictureState::movie(),
+            PROFILE_VALORANT => PictureState::valorant(&self.first_seen),
+            PROFILE_MOVIE => PictureState::movie(&self.first_seen),
             _ => self.first_seen,
         }
     }
@@ -127,7 +131,10 @@ mod tests {
             ..Default::default()
         };
         assert!(store.record_original(fps));
-        assert!(!store.record_original(PictureState::valorant()));
+        assert!(!store.record_original(PictureState {
+            saturation: 65,
+            ..fps
+        }));
         assert_eq!(store.originals, vec![PictureState::default(), fps]);
     }
 

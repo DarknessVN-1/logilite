@@ -1,6 +1,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::config::AppConfig;
+use crate::dac::worker::{DacCommand, DacSnapshot};
 use crate::keyboard::worker::{KbCommand, KeyboardSnapshot};
 use crate::monitor::worker::{MonitorCommand, MonitorSnapshot};
 use crate::mouse::device::{DeviceSnapshot, HwCommand};
@@ -27,9 +28,11 @@ pub enum IpcRequest {
     Mouse(HwCommand),
     Keyboard(KbCommand),
     Monitor(MonitorCommand),
+    Dac(DacCommand),
     SaveConfig(AppConfig),
     SetLiveTravel(bool),
     SetAutostart(bool),
+    UiHidden,
     QuitDaemon,
 }
 
@@ -39,6 +42,7 @@ pub enum IpcEvent {
         mouse: Box<DeviceSnapshot>,
         keyboard: Box<KeyboardSnapshot>,
         monitor: Box<MonitorSnapshot>,
+        dac: Box<DacSnapshot>,
         config: AppConfig,
         daemon_private_bytes: u64,
         daemon_working_set: u64,
@@ -46,9 +50,11 @@ pub enum IpcEvent {
     MouseSnapshot(Box<DeviceSnapshot>),
     KeyboardSnapshot(Box<KeyboardSnapshot>),
     MonitorSnapshot(Box<MonitorSnapshot>),
+    DacSnapshot(Box<DacSnapshot>),
     MouseBusy(bool),
     KeyboardBusy(bool),
     MonitorBusy(bool),
+    DacBusy(bool),
     ConfigUpdated(AppConfig),
     AutostartUpdated(bool),
     LiveTravel {

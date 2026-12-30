@@ -1,4 +1,5 @@
 pub mod config;
+pub mod dac;
 pub mod icon;
 pub mod ipc;
 pub mod keyboard;

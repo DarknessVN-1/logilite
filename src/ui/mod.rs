@@ -1,3 +1,4 @@
+pub mod audio_views;
 pub mod keyboard_views;
 pub mod monitor_views;
 pub mod mouse_views;
@@ -7,6 +8,9 @@ pub mod widgets;
 pub use theme::configure_fonts_and_style;
 
 use crate::config::{self, AppConfig};
+use crate::dac::eq::EqTuning;
+use crate::dac::options::DacOptions;
+use crate::dac::worker::{DacCommand, DacSnapshot};
 use crate::keyboard::layout::{
     key_name_by_matrix, lighting_effect_label, polling_rate_label, KEY_A, KEY_C, KEY_CAPS, KEY_D,
     KEY_LSHIFT, KEY_RT_BTN, KEY_W, MIX87_KEYS, WASD_KEYS,
@@ -34,6 +38,13 @@ pub enum ActiveDevice {
     Mouse,
     Keyboard,
     Monitor,
+    Audio,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioTab {
+    Eq,
+    Dac,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +92,7 @@ pub enum UiOutputAction {
     Mouse(HwCommand),
     Keyboard(KbCommand),
     Monitor(MonitorCommand),
+    Dac(DacCommand),
     SaveConfig(AppConfig),
     SetLiveTravel(bool),
     SetAutostart(bool),
@@ -160,6 +172,16 @@ pub struct AppUiState {
     monitor_needs_refresh: bool,
     monitor_command_pending: bool,
 
+    pub dac_snap: DacSnapshot,
+    pub audio_tab: AudioTab,
+    pub dac_draft: EqTuning,
+    pub dac_options_draft: Option<DacOptions>,
+    pub dac_selected_band: Option<usize>,
+    pub dac_name_input: String,
+    pub dac_edited_at: Option<Instant>,
+    pub busy_dac: bool,
+    pub dac_command_pending: bool,
+
     // Shared telemetry / persistence
     pub daemon_private_bytes: u64,
     pub daemon_working_set: u64,
@@ -181,6 +203,7 @@ impl AppUiState {
         let active_device = match cfg.last_device {
             1 => ActiveDevice::Keyboard,
             2 => ActiveDevice::Monitor,
+            3 => ActiveDevice::Audio,
             _ => ActiveDevice::Mouse,
         };
         let mon_snap = MonitorSnapshot::default();
@@ -252,6 +275,15 @@ impl AppUiState {
             confirm_restore_monitor: None,
             monitor_needs_refresh: true,
             monitor_command_pending: false,
+            dac_snap: DacSnapshot::default(),
+            audio_tab: AudioTab::Eq,
+            dac_draft: EqTuning::default(),
+            dac_options_draft: None,
+            dac_selected_band: None,
+            dac_name_input: String::new(),
+            dac_edited_at: None,
+            busy_dac: false,
+            dac_command_pending: false,
             daemon_private_bytes: 0,
             daemon_working_set: 0,
             toast: None,
@@ -423,6 +455,40 @@ impl AppUiState {
     pub fn apply_monitor_snapshot(&mut self, snap: MonitorSnapshot) {
         self.mon_snap = snap;
         self.sync_monitor_draft();
+    }
+
+    pub fn set_dac_busy(&mut self, busy: bool) {
+        self.busy_dac = busy;
+        if !busy && self.dac_command_pending {
+            self.dac_command_pending = false;
+            self.dac_edited_at = None;
+        }
+        self.sync_dac_draft();
+    }
+
+    fn sync_dac_draft(&mut self) -> Option<Duration> {
+        if let Some(at) = self.dac_edited_at {
+            let elapsed = at.elapsed();
+            if self.busy_dac || elapsed < MONITOR_EDIT_HOLD {
+                return Some(MONITOR_EDIT_HOLD.saturating_sub(elapsed));
+            }
+            self.dac_edited_at = None;
+        }
+        self.dac_draft = self.dac_snap.tuning;
+        self.dac_options_draft = self.dac_snap.options;
+        None
+    }
+
+    pub fn dac_differs_from_profile(&self) -> bool {
+        self.dac_snap.differs_from_profile(&self.dac_draft)
+    }
+
+    pub fn apply_dac_snapshot(&mut self, snap: DacSnapshot) {
+        if snap.active_name() == self.dac_name_input.trim() {
+            self.dac_name_input.clear();
+        }
+        self.dac_snap = snap;
+        self.sync_dac_draft();
     }
 
     pub fn select_mouse_slot(&mut self, slot: u8) {
@@ -679,6 +745,9 @@ impl AppUiState {
         if let Some(remaining) = self.sync_monitor_draft() {
             ctx.request_repaint_after(remaining + Duration::from_millis(20));
         }
+        if let Some(remaining) = self.sync_dac_draft() {
+            ctx.request_repaint_after(remaining + Duration::from_millis(20));
+        }
         if self.active_device == ActiveDevice::Monitor && self.monitor_needs_refresh {
             self.monitor_needs_refresh = false;
             actions.push(UiOutputAction::Monitor(MonitorCommand::RefreshAll));
@@ -710,6 +779,11 @@ impl AppUiState {
                 {
                     actions.push(UiOutputAction::Monitor(MonitorCommand::SaveProfile(
                         self.mon_snap.active_profile,
+                    )));
+                }
+                ActiveDevice::Audio if self.dac_differs_from_profile() && !self.busy_dac => {
+                    actions.push(UiOutputAction::Dac(DacCommand::SaveProfile(
+                        self.dac_snap.active_profile,
                     )));
                 }
                 _ => {}
@@ -808,6 +882,10 @@ impl AppUiState {
                                 monitor_views::render_system(self, ui, &mut actions);
                             }
                         },
+                        ActiveDevice::Audio => match self.audio_tab {
+                            AudioTab::Eq => audio_views::render_eq(self, ui, &mut actions),
+                            AudioTab::Dac => audio_views::render_dac(self, ui, &mut actions),
+                        },
                     });
             });
 
@@ -819,6 +897,22 @@ impl AppUiState {
             })
         }) {
             self.monitor_command_pending = true;
+        }
+        if actions.iter().any(|action| {
+            matches!(
+                action,
+                UiOutputAction::Dac(
+                    DacCommand::ApplyProfile(_)
+                        | DacCommand::SaveProfile(_)
+                        | DacCommand::ResetProfile(_)
+                        | DacCommand::CreateProfile(_)
+                        | DacCommand::RenameProfile(..)
+                        | DacCommand::DeleteProfile(_)
+                        | DacCommand::ResetOptions
+                )
+            )
+        }) {
+            self.dac_command_pending = true;
         }
 
         actions
@@ -935,6 +1029,26 @@ impl AppUiState {
                 self.mark_config_dirty();
             }
 
+            ui.add_space(6.0);
+
+            let dac_sub = if self.dac_snap.connected {
+                format!("EQ {}", self.dac_snap.active_name())
+            } else {
+                "Chưa cắm tai nghe".into()
+            };
+            if device_switcher_card(
+                ui,
+                self.active_device == ActiveDevice::Audio,
+                self.dac_snap.connected,
+                "TRN Black Pearl",
+                &dac_sub,
+                None,
+            ) {
+                self.active_device = ActiveDevice::Audio;
+                self.config.last_device = 3;
+                self.mark_config_dirty();
+            }
+
             ui.add_space(14.0);
 
             match self.active_device {
@@ -974,6 +1088,16 @@ impl AppUiState {
                         }
                     }
                 }
+                ActiveDevice::Audio => {
+                    for (icon, label, tab) in [
+                        (NavIcon::Curve, "EQ tai nghe", AudioTab::Eq),
+                        (NavIcon::Settings, "Cài đặt DAC", AudioTab::Dac),
+                    ] {
+                        if nav_rail_item(ui, icon, label, self.audio_tab == tab) {
+                            self.audio_tab = tab;
+                        }
+                    }
+                }
             }
 
             // Bottom Onboard Profile Drawer
@@ -984,6 +1108,7 @@ impl AppUiState {
                     34.0 + 38.0 * f32::from(self.kb_snap.profile_count.clamp(1, 4))
                 }
                 ActiveDevice::Monitor => 34.0 + 38.0 * PROFILE_NAMES.len() as f32,
+                ActiveDevice::Audio => 34.0 + 38.0 * self.dac_snap.profiles.len() as f32,
             };
             if avail_h > needed {
                 ui.add_space(avail_h - needed);
@@ -993,6 +1118,7 @@ impl AppUiState {
 
             let profiles_title = match self.active_device {
                 ActiveDevice::Monitor => "Profile màn hình",
+                ActiveDevice::Audio => "Profile EQ",
                 _ => "Profile trên thiết bị",
             };
             ui.label(sb_text(profiles_title, 12.0, TEXT_MUTED));
@@ -1123,6 +1249,46 @@ impl AppUiState {
                         }
                     }
                 }
+                ActiveDevice::Audio => {
+                    let mut chosen = None;
+                    for (idx, profile) in self.dac_snap.profiles.iter().enumerate() {
+                        let used = profile
+                            .tuning
+                            .bank
+                            .bands
+                            .iter()
+                            .filter(|band| band.gain_raw != 0)
+                            .count();
+                        let detail = if used == 0 {
+                            "Phẳng".to_string()
+                        } else {
+                            format!("{used} dải")
+                        };
+                        if profile_rail_row(
+                            ui,
+                            &format!("P{}", idx + 1),
+                            &profile.name,
+                            &detail,
+                            self.dac_snap.active_profile == idx,
+                            true,
+                        ) {
+                            chosen = Some(idx);
+                        }
+                    }
+                    let dirty = self.dac_differs_from_profile();
+                    if let Some(idx) = chosen {
+                        if self.dac_snap.connected
+                            && !self.busy_dac
+                            && (dirty || idx != self.dac_snap.active_profile)
+                            && self.confirm_discard(
+                                dirty,
+                                "EQ hiện tại đã chỉnh mà chưa lưu. Nhấn lần nữa để bỏ thay đổi.",
+                            )
+                        {
+                            actions.push(UiOutputAction::Dac(DacCommand::ApplyProfile(idx)));
+                        }
+                    }
+                }
             }
         });
     }
@@ -1161,6 +1327,13 @@ impl AppUiState {
                         .copied()
                         .unwrap_or_default(),
                 ),
+                ActiveDevice::Audio => (
+                    match self.audio_tab {
+                        AudioTab::Eq => "EQ tai nghe",
+                        AudioTab::Dac => "Cài đặt DAC",
+                    },
+                    self.dac_snap.active_name(),
+                ),
             };
             ui.label(sb_text(title, 20.0, TEXT_PRIMARY));
             ui.add_space(4.0);
@@ -1190,6 +1363,12 @@ impl AppUiState {
                         self.busy_monitor && self.mon_edited_at.is_none(),
                         "Lưu vào profile",
                     ),
+                    ActiveDevice::Audio => (
+                        self.dac_differs_from_profile(),
+                        self.dac_snap.connected,
+                        self.busy_dac && self.dac_edited_at.is_none(),
+                        "Lưu vào DAC",
+                    ),
                 };
                 let can_save = dirty && connected && !busy;
                 if action_button_primary(ui, can_save, save_label, 126.0) {
@@ -1199,6 +1378,9 @@ impl AppUiState {
                         ActiveDevice::Monitor => actions.push(UiOutputAction::Monitor(
                             MonitorCommand::SaveProfile(self.mon_snap.active_profile),
                         )),
+                        ActiveDevice::Audio => actions.push(UiOutputAction::Dac(
+                            DacCommand::SaveProfile(self.dac_snap.active_profile),
+                        )),
                     }
                 }
                 if dirty && action_button_secondary(ui, !busy, "Hủy", 54.0) {
@@ -1207,6 +1389,9 @@ impl AppUiState {
                         ActiveDevice::Keyboard => self.discard_kb_draft(),
                         ActiveDevice::Monitor => actions.push(UiOutputAction::Monitor(
                             MonitorCommand::ApplyProfile(self.mon_snap.active_profile),
+                        )),
+                        ActiveDevice::Audio => actions.push(UiOutputAction::Dac(
+                            DacCommand::ApplyProfile(self.dac_snap.active_profile),
                         )),
                     }
                 }
@@ -1222,6 +1407,9 @@ impl AppUiState {
                         }
                         ActiveDevice::Monitor => {
                             actions.push(UiOutputAction::Monitor(MonitorCommand::RefreshAll));
+                        }
+                        ActiveDevice::Audio => {
+                            actions.push(UiOutputAction::Dac(DacCommand::RefreshAll));
                         }
                     }
                 }
@@ -1481,6 +1669,7 @@ enum NavIcon {
     Keys,
     Light,
     Screen,
+    Curve,
 }
 
 fn paint_nav_icon(painter: &egui::Painter, icon: NavIcon, c: Pos2, color: Color32) {
@@ -1502,6 +1691,17 @@ fn paint_nav_icon(painter: &egui::Painter, icon: NavIcon, c: Pos2, color: Color3
             painter.circle_filled(c, 1.5, color);
             for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 line(x * 5.0, y * 5.0, x * 8.0, y * 8.0);
+            }
+        }
+        NavIcon::Curve => {
+            for (x0, y0, x1, y1) in [
+                (-8.0, 3.0, -4.0, 3.0),
+                (-4.0, 3.0, -1.0, -5.0),
+                (-1.0, -5.0, 3.0, 5.0),
+                (3.0, 5.0, 5.0, 0.0),
+                (5.0, 0.0, 8.0, 0.0),
+            ] {
+                line(x0, y0, x1, y1);
             }
         }
         NavIcon::Mouse => {
@@ -1838,6 +2038,83 @@ mod tests {
                 assert!(!output.shapes.is_empty());
             }
         }
+    }
+
+    fn connected_dac() -> DacSnapshot {
+        DacSnapshot {
+            connected: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_eq_edit_is_kept_while_busy_and_replaced_after_a_profile_change() {
+        let mut ui = AppUiState::new();
+        ui.apply_dac_snapshot(connected_dac());
+        assert!(!ui.dac_differs_from_profile());
+        ui.dac_draft.bank.bands[3].set_gain_db(4.0);
+        ui.dac_edited_at = Some(Instant::now());
+        ui.set_dac_busy(true);
+        ui.apply_dac_snapshot(connected_dac());
+        ui.set_dac_busy(false);
+        assert!(ui.dac_differs_from_profile());
+
+        ui.dac_command_pending = true;
+        ui.set_dac_busy(true);
+        let mut next = connected_dac();
+        next.tuning = next.profiles[1].tuning;
+        next.active_profile = 1;
+        ui.apply_dac_snapshot(next.clone());
+        ui.set_dac_busy(false);
+        assert_eq!(ui.dac_draft, next.tuning);
+        assert!(!ui.dac_differs_from_profile());
+    }
+
+    #[test]
+    fn test_audio_pages_render_and_send_nothing_on_their_own() {
+        let ctx = egui::Context::default();
+        configure_fonts_and_style(&ctx);
+        let mut ui = AppUiState::new();
+        ui.active_device = ActiveDevice::Audio;
+        let mut valorant = connected_dac();
+        valorant.tuning = valorant.profiles[1].tuning;
+        let mut own = connected_dac();
+        own.tuning.set_preamp_db(-4);
+        own.options = Some(DacOptions {
+            filter: 0,
+            class_ab: true,
+            high_gain: false,
+            balance: -3,
+        });
+        own.active_profile = 2;
+        let mut profile = own.profiles[0].clone();
+        profile.name = "Nghe nhạc".into();
+        own.profiles.push(profile);
+        for snap in [DacSnapshot::default(), connected_dac(), valorant, own] {
+            ui.apply_dac_snapshot(snap);
+            for tab in [AudioTab::Eq, AudioTab::Dac] {
+                ui.audio_tab = tab;
+                let output = ctx.run(egui::RawInput::default(), |ctx| {
+                    assert!(ui.render(ctx).is_empty());
+                });
+                assert!(!output.shapes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn test_the_name_field_clears_only_once_the_profile_exists() {
+        let mut ui = AppUiState::new();
+        ui.dac_name_input = " Nhạc ".into();
+        ui.apply_dac_snapshot(connected_dac());
+        assert_eq!(ui.dac_name_input, " Nhạc ");
+        let mut created = connected_dac();
+        let mut profile = created.profiles[0].clone();
+        profile.name = "Nhạc".into();
+        created.profiles.push(profile);
+        created.active_profile = 2;
+        ui.apply_dac_snapshot(created);
+        assert!(ui.dac_name_input.is_empty());
     }
 
     #[test]

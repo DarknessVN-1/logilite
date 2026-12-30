@@ -64,6 +64,9 @@ Connect over USB (`3837:300D`) to edit per-key actuation and Rapid Trigger, SOCD
 ### ASUS TUF Gaming VG259Q5A monitor
 Controlled over DDC/CI through the HDMI/DisplayPort cable, without ASUS DisplayWidget Center: GameVisual mode, brightness, contrast, saturation, color temperature, OverDrive, Shadow Boost, ASCR, blue light filter, crosshair, FPS counter and speakers. Three profiles are included: **Thường ngày** (daily, captured from your settings on first connection), **Valorant** and **Xem phim** (movies), also available from the tray menu. LogiLite stores the original values of each mode before writing to it and can restore them all. Only the VG259Q5A has been verified; with several ASUS monitors attached, the first one that answers is used. ELMB, VRR and VividPixel stay in the monitor's own menu. LogiLite adds two features of its own: a **color curve** on the graphics card (lifts shadows while keeping pure black, deepens colors, dims below the monitor's minimum; removed on exit) and **automatic profile switching** when Valorant or a video player starts (off by default; it only reads process names and never opens the game process).
 
+### TRN Black Pearl USB DAC
+Edits the ten-band parametric EQ stored inside the DAC (`3302:43E8`), without the WalkPlay app: filter type, frequency, Q (0.1 to 10) and gain (-12 to +10 dB) for each band, by dragging points on the response curve, with sliders, or by typing. Boosts stop where the DAC can no longer store the filter, which mostly affects high shelves. The preamp follows the bands automatically so boosts cannot clip, or can be set by hand from -30 to 0 dB. A second page holds the DAC settings: output gain, amplifier class, digital filter and channel balance. Up to eight profiles can be kept; two are included: **Gốc** (whatever was in the DAC on first connection) and **Valorant**, tuned for the Kefine Quatio with silver nozzles from three published measurements: less bass boom, softer gunshots at 4 to 7 kHz, clearer footsteps around 2 kHz. Every write is read back and compared; dragging a slider changes the sound immediately and only **Lưu vào DAC** stores it permanently. The DAC appears on USB only while headphones are plugged in. The EQ can switch on when Valorant starts (off by default).
+
 ---
 
 ## Supported Mice & Compatibility Matrix
@@ -171,6 +174,7 @@ src/
 ├── win32.rs       # Raw Win32 bindings
 ├── mouse/         # HID++ 2.0 transport, device worker, Format 0x07 profile codec
 ├── monitor/       # ASUS VG259Q5A DDC/CI control, profiles, and worker
+├── dac/           # TRN Black Pearl EQ model, HID protocol, profiles, and worker
 ├── keyboard/      # MCHOSE Mix 87-III transport, protocol, layout, and worker
 └── ui/            # Theme, widgets, mouse pages, keyboard pages
 ```

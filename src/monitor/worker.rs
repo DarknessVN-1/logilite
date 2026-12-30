@@ -41,8 +41,8 @@ impl Default for MonitorSnapshot {
             state: MonitorState::default(),
             profiles: [
                 PictureState::default(),
-                PictureState::valorant(),
-                PictureState::movie(),
+                PictureState::valorant(&PictureState::default()),
+                PictureState::movie(&PictureState::default()),
             ],
             active_profile: PROFILE_DAILY,
             auto_switch: false,
@@ -547,7 +547,7 @@ fn worker_loop<F: Fn(MonitorEvent)>(rx: Receiver<MonitorCommand>, on_event: F) {
 mod tests {
     use super::*;
     use crate::monitor::control::fake::FakeMonitor;
-    use crate::monitor::control::{read_picture, VCP_HDR, VCP_SHADOW_BOOST};
+    use crate::monitor::control::{read_picture, VCP_HDR, VCP_OVERDRIVE};
     use crate::monitor::picture::{
         PRESET_CINEMA, PRESET_FPS, PRESET_SCENERY, PROFILE_MOVIE, PROFILE_VALORANT,
     };
@@ -594,9 +594,10 @@ mod tests {
 
         t.run(MonitorCommand::ApplyProfile(PROFILE_VALORANT))
             .unwrap();
-        assert_eq!(t.session.snap.state.picture.preset, PRESET_FPS);
+        assert_eq!(t.session.snap.state.picture.preset, user_picture.preset);
+        assert_ne!(read_picture(&mut t.bus).unwrap(), user_picture);
         t.run(MonitorCommand::ApplyProfile(PROFILE_MOVIE)).unwrap();
-        assert_eq!(t.session.snap.state.picture.preset, PRESET_CINEMA);
+        assert_eq!(t.session.snap.state.picture.preset, user_picture.preset);
         t.run(MonitorCommand::ApplyProfile(PROFILE_DAILY)).unwrap();
         assert_eq!(read_picture(&mut t.bus).unwrap(), user_picture);
     }
@@ -616,7 +617,10 @@ mod tests {
         next.attach(t.dir.join("monitor.json"), state).unwrap();
         assert_eq!(next.snap.active_profile, PROFILE_VALORANT);
         assert_eq!(next.snap.profiles[PROFILE_VALORANT].shadow_boost, 3);
-        assert_eq!(next.snap.state.picture.tone, PictureState::valorant().tone);
+        assert_eq!(
+            next.snap.state.picture.tone,
+            PictureState::valorant(&PictureState::default()).tone
+        );
         assert!(!next.has_unsaved_edits());
         assert_eq!(next.snap.profiles[PROFILE_DAILY].preset, PRESET_SCENERY);
     }
@@ -649,15 +653,20 @@ mod tests {
         t.run(MonitorCommand::ResetProfile(PROFILE_MOVIE)).unwrap();
         assert_eq!(
             t.session.snap.profiles[PROFILE_MOVIE],
-            PictureState::movie()
+            PictureState::movie(&PictureState::default())
         );
-        assert!(t.session.snap.state.picture.matches(&PictureState::movie()));
+        assert!(t
+            .session
+            .snap
+            .state
+            .picture
+            .matches(&PictureState::movie(&PictureState::default())));
     }
 
     #[test]
     fn test_failed_apply_keeps_the_previous_active_profile() {
         let mut t = TempSession::new("failed");
-        t.bus.reject = Some(VCP_SHADOW_BOOST);
+        t.bus.reject = Some(VCP_OVERDRIVE);
         assert!(t
             .run(MonitorCommand::ApplyProfile(PROFILE_VALORANT))
             .is_err());
@@ -670,11 +679,17 @@ mod tests {
         let mut t = TempSession::new("tone");
         t.run(MonitorCommand::ApplyProfile(PROFILE_VALORANT))
             .unwrap();
-        assert_eq!(t.bus.tone, PictureState::valorant().tone);
+        assert_eq!(
+            t.bus.tone,
+            PictureState::valorant(&PictureState::default()).tone
+        );
         t.run(MonitorCommand::Set(MonitorSetting::SoftDim(20)))
             .unwrap();
         assert_eq!(t.bus.tone.dim, 20);
-        assert_eq!(t.bus.tone.shadow, PictureState::valorant().tone.shadow);
+        assert_eq!(
+            t.bus.tone.shadow,
+            PictureState::valorant(&PictureState::default()).tone.shadow
+        );
         assert!(t.session.has_unsaved_edits());
         assert!(t
             .run(MonitorCommand::Set(MonitorSetting::SoftDim(80)))
@@ -734,7 +749,10 @@ mod tests {
         assert_eq!(t.bus.tone, SoftTone::NEUTRAL);
         t.bus.globals.insert(VCP_HDR, 0);
         t.run(MonitorCommand::ReconcileConnection).unwrap();
-        assert_eq!(t.bus.tone, PictureState::valorant().tone);
+        assert_eq!(
+            t.bus.tone,
+            PictureState::valorant(&PictureState::default()).tone
+        );
     }
 
     #[test]

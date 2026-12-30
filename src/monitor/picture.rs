@@ -109,39 +109,41 @@ impl PictureLocks {
 }
 
 impl PictureState {
-    pub fn valorant() -> Self {
+    fn with_white_of(base: &Self) -> Self {
+        let locks = PictureLocks::for_preset(base.preset);
+        if locks.color_temp || locks.saturation {
+            return Self::default();
+        }
         Self {
-            preset: PRESET_FPS,
-            brightness: 100,
-            contrast: 80,
-            color_temp: COLOR_TEMP_USER,
-            rgb_gain: [100; 3],
-            saturation: 65,
-            shadow_boost: 1,
-            overdrive: 4,
-            ascr: false,
-            tone: SoftTone {
-                shadow: 30,
-                ..SoftTone::NEUTRAL
-            },
+            preset: base.preset,
+            color_temp: base.color_temp,
+            rgb_gain: base.rgb_gain,
+            ..Self::default()
         }
     }
 
-    pub fn movie() -> Self {
+    pub fn valorant(base: &Self) -> Self {
         Self {
-            preset: PRESET_CINEMA,
-            brightness: 70,
-            contrast: 80,
-            color_temp: COLOR_TEMP_6500K,
-            rgb_gain: [100; 3],
-            saturation: 65,
-            shadow_boost: 0,
-            overdrive: 3,
-            ascr: false,
+            brightness: 100,
+            shadow_boost: 3,
+            overdrive: 4,
             tone: SoftTone {
-                depth: 40,
+                shadow: 20,
                 ..SoftTone::NEUTRAL
             },
+            ..Self::with_white_of(base)
+        }
+    }
+
+    pub fn movie(base: &Self) -> Self {
+        Self {
+            brightness: 100,
+            saturation: 54,
+            tone: SoftTone {
+                depth: 25,
+                ..SoftTone::NEUTRAL
+            },
+            ..Self::with_white_of(base)
         }
     }
 
@@ -316,22 +318,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_builtin_profiles_are_valid_and_use_separate_presets() {
-        let daily = PictureState::default();
-        let valorant = PictureState::valorant();
-        let movie = PictureState::movie();
-        for picture in [daily, valorant, movie] {
+    fn test_builtin_profiles_keep_the_white_of_the_daily_picture() {
+        let daily = PictureState {
+            preset: PRESET_RACING,
+            color_temp: 6,
+            rgb_gain: [98, 100, 97],
+            ..Default::default()
+        };
+        let valorant = PictureState::valorant(&daily);
+        let movie = PictureState::movie(&daily);
+        for picture in [valorant, movie] {
             assert!(picture.is_valid());
+            assert_eq!(picture.preset, daily.preset);
+            assert_eq!(picture.color_temp, daily.color_temp);
+            assert_eq!(picture.rgb_gain, daily.rgb_gain);
+            assert_eq!(picture.brightness, 100);
         }
-        assert_ne!(valorant.preset, movie.preset);
-        assert_ne!(valorant.preset, daily.preset);
-        assert_ne!(movie.preset, daily.preset);
+        assert_eq!(valorant.saturation, 50);
+        assert_eq!(movie.saturation, 54);
         assert!(!valorant.matches(&movie));
+        assert!(!valorant.matches(&daily));
+    }
+
+    #[test]
+    fn test_builtin_profiles_avoid_presets_that_lock_color() {
+        for preset in [PRESET_SRGB, PRESET_MOBA] {
+            let daily = PictureState {
+                preset,
+                ..Default::default()
+            };
+            assert_eq!(PictureState::valorant(&daily).preset, PRESET_SCENERY);
+            assert_eq!(PictureState::movie(&daily).preset, PRESET_SCENERY);
+        }
     }
 
     #[test]
     fn test_matches_ignores_only_values_the_preset_locks() {
-        let base = PictureState::movie();
+        let base = PictureState::movie(&PictureState::default());
         let other_gain = PictureState {
             rgb_gain: [90, 80, 70],
             ..base

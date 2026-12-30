@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 use logilite::config::{self, AppConfig};
+use logilite::dac::worker::{DacCommand, DacEvent, DacSnapshot, DacWorker};
 use logilite::ipc::{self, IpcClient, IpcEvent, IpcRequest, SyncPipeHandle};
 use logilite::keyboard::layout::polling_rate_label;
 use logilite::keyboard::worker::{KbCommand, KbEvent, KeyboardSnapshot, KeyboardWorker};
@@ -27,6 +28,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Icon, Window, WindowId};
 
+const ORPHAN_EXIT_DELAY: Duration = Duration::from_secs(3);
 pub const WINDOW_TITLE: &str = "LogiLite — Industrial Hardware Studio";
 const TITLE_BAR_ICON_PX: u32 = 32;
 const TASKBAR_ICON_PX: u32 = 64;
@@ -54,6 +56,8 @@ fn parse_device_arg(args: &[String]) -> Option<ActiveDevice> {
                 Some(ActiveDevice::Keyboard)
             } else if v.eq_ignore_ascii_case("monitor") || v == "2" {
                 Some(ActiveDevice::Monitor)
+            } else if v.eq_ignore_ascii_case("audio") || v == "3" {
+                Some(ActiveDevice::Audio)
             } else {
                 None
             }
@@ -70,6 +74,7 @@ fn build_tray_state(
     mouse_snap: &DeviceSnapshot,
     kb_snap: &KeyboardSnapshot,
     monitor_snap: &MonitorSnapshot,
+    dac_snap: &DacSnapshot,
     cfg: &AppConfig,
 ) -> TrayViewState {
     let mut items = Vec::new();
@@ -153,6 +158,9 @@ fn build_tray_state(
         kb_rate_label: polling_rate_label(kb_snap.func.polling_rate_code).to_string(),
         monitor_connected: monitor_snap.connected,
         monitor_active_profile: monitor_snap.active_profile,
+        dac_connected: dac_snap.connected,
+        dac_active_profile: dac_snap.active_profile,
+        dac_profile_names: dac_snap.profiles.iter().map(|p| p.name.clone()).collect(),
     }
 }
 
@@ -164,6 +172,7 @@ enum DaemonMsg {
     Mouse(HwEvent),
     Keyboard(KbEvent),
     Monitor(MonitorEvent),
+    Dac(DacEvent),
     Tray(TrayAction),
     Ipc(IpcRequest),
     ClientDisconnected,
@@ -259,7 +268,8 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
     let mut mouse_snap = DeviceSnapshot::default();
     let mut kb_snap = KeyboardSnapshot::default();
     let mut monitor_snap = MonitorSnapshot::default();
-    let mut last_tray = build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
+    let mut dac_snap = DacSnapshot::default();
+    let mut last_tray = build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &dac_snap, &cfg);
 
     let (tx, rx) = mpsc::channel::<DaemonMsg>();
 
@@ -276,6 +286,11 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
     let tx_monitor = tx.clone();
     let mut monitor_worker = MonitorWorker::spawn(move |ev| {
         let _ = tx_monitor.send(DaemonMsg::Monitor(ev));
+    });
+
+    let tx_dac = tx.clone();
+    let mut dac_worker = DacWorker::spawn(move |ev| {
+        let _ = tx_dac.send(DaemonMsg::Dac(ev));
     });
 
     let tx_tray = tx.clone();
@@ -368,6 +383,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
     }
 
     let mut running = true;
+    let mut hidden_notice_shown = false;
     let mut last_metrics_at = Instant::now();
     while running {
         let client_connected = daemon_has_client(&active_client);
@@ -395,7 +411,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                             kb_worker.send(KbCommand::SetDebugLiveTravel(false));
                         }
                         let next_tray =
-                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &dac_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -415,7 +431,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                             IpcEvent::MouseSnapshot(Box::new(mouse_snap.clone()))
                         });
                         let next_tray =
-                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &dac_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -440,7 +456,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                             kb_worker.send(KbCommand::SetDebugLiveTravel(false));
                         }
                         let next_tray =
-                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &dac_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -476,7 +492,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                             IpcEvent::MonitorSnapshot(Box::new(monitor_snap.clone()))
                         });
                         let next_tray =
-                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &dac_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -492,6 +508,29 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                         let _ = send_ipc_if_connected(&active_client, || IpcEvent::MonitorBusy(b));
                     }
                 },
+                DaemonMsg::Dac(dac_ev) => match dac_ev {
+                    DacEvent::Snapshot(snap) => {
+                        dac_snap = *snap;
+                        let _ = send_ipc_if_connected(&active_client, || {
+                            IpcEvent::DacSnapshot(Box::new(dac_snap.clone()))
+                        });
+                        let next_tray =
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &dac_snap, &cfg);
+                        if next_tray != last_tray {
+                            last_tray = next_tray.clone();
+                            tray_ctrl.update(next_tray);
+                        }
+                    }
+                    DacEvent::Toast { is_error, message } => {
+                        let _ = send_ipc_if_connected(&active_client, || IpcEvent::StatusToast {
+                            is_error,
+                            message,
+                        });
+                    }
+                    DacEvent::Busy(b) => {
+                        let _ = send_ipc_if_connected(&active_client, || IpcEvent::DacBusy(b));
+                    }
+                },
                 DaemonMsg::Tray(act) => match act {
                     TrayAction::ShowWindow => focus_or_spawn_ui(&[]),
                     TrayAction::SwitchProfile(slot) => {
@@ -502,6 +541,9 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                     }
                     TrayAction::ApplyMonitorProfile(idx) => {
                         monitor_worker.send(MonitorCommand::ApplyProfile(idx));
+                    }
+                    TrayAction::ApplyDacProfile(idx) => {
+                        dac_worker.send(DacCommand::ApplyProfile(idx));
                     }
                     TrayAction::DisplayChanged => {
                         monitor_worker.send(MonitorCommand::ReconcileConnection);
@@ -518,11 +560,13 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                     TrayAction::HardwareTopologyChanged => {
                         mouse_worker.send(HwCommand::ReconcileConnection);
                         kb_worker.send(KbCommand::ReconcileConnection);
+                        dac_worker.send(DacCommand::ReconcileConnection);
                         monitor_worker.send(MonitorCommand::ReconcileConnection);
                     }
                     TrayAction::RefreshNow => {
                         mouse_worker.send(HwCommand::RefreshAll);
                         kb_worker.send(KbCommand::RefreshAll);
+                        dac_worker.send(DacCommand::RefreshAll);
                         monitor_worker.send(MonitorCommand::RefreshAll);
                     }
                     TrayAction::ToggleAutostart(enable) => {
@@ -541,6 +585,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                                 mouse: Box::new(mouse_snap.clone()),
                                 keyboard: Box::new(kb_snap.clone()),
                                 monitor: Box::new(monitor_snap.clone()),
+                                dac: Box::new(dac_snap.clone()),
                                 config: cfg.clone(),
                                 daemon_private_bytes: priv_b,
                                 daemon_working_set: ws_b,
@@ -560,6 +605,9 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                     IpcRequest::Monitor(cmd) => {
                         monitor_worker.send(cmd);
                     }
+                    IpcRequest::Dac(cmd) => {
+                        dac_worker.send(cmd);
+                    }
                     IpcRequest::SaveConfig(next_cfg) => {
                         cfg = next_cfg;
                         if let Err(e) = config::save_config(&cfg) {
@@ -577,7 +625,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                             );
                         }
                         let next_tray =
-                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &cfg);
+                            build_tray_state(&mouse_snap, &kb_snap, &monitor_snap, &dac_snap, &cfg);
                         if next_tray != last_tray {
                             last_tray = next_tray.clone();
                             tray_ctrl.update(next_tray);
@@ -588,6 +636,12 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
                     }
                     IpcRequest::SetAutostart(enabled) => {
                         broadcast_autostart_change(&active_client, enabled);
+                    }
+                    IpcRequest::UiHidden => {
+                        if !hidden_notice_shown {
+                            hidden_notice_shown = true;
+                            tray_ctrl.notify_hidden();
+                        }
                     }
                     IpcRequest::QuitDaemon => {
                         running = false;
@@ -621,6 +675,7 @@ fn run_daemon(start_minimized: bool, extra_ui_args: Vec<String>) {
     mouse_worker.shutdown();
     kb_worker.shutdown();
     monitor_worker.shutdown();
+    dac_worker.shutdown();
     tray_ctrl.shutdown();
     let _ = ipc_handle.join();
     ipc::close_handle(stop_ev.0);
@@ -693,6 +748,7 @@ impl UiApp {
                         _ => MonitorTab::Picture,
                     };
                 }
+                ActiveDevice::Audio => {}
             }
         }
 
@@ -840,9 +896,12 @@ impl UiApp {
             let _ = self.ipc.send(&IpcRequest::SetLiveTravel(false));
             self.ui_state.kb_live_travel_enabled = false;
         }
-        if quit_daemon {
-            let _ = self.ipc.send(&IpcRequest::QuitDaemon);
-        }
+        let farewell = if quit_daemon {
+            IpcRequest::QuitDaemon
+        } else {
+            IpcRequest::UiHidden
+        };
+        let _ = self.ipc.send(&farewell);
         if let Some(gpu) = self.gpu.as_ref() {
             gpu.device.poll(wgpu::Maintain::Wait);
         }
@@ -973,6 +1032,9 @@ impl UiApp {
                 UiOutputAction::Monitor(cmd) => {
                     let _ = self.ipc.send(&IpcRequest::Monitor(cmd));
                 }
+                UiOutputAction::Dac(cmd) => {
+                    let _ = self.ipc.send(&IpcRequest::Dac(cmd));
+                }
                 UiOutputAction::SaveConfig(cfg) => {
                     let _ = self.ipc.send(&IpcRequest::SaveConfig(cfg));
                 }
@@ -1015,6 +1077,7 @@ impl ApplicationHandler<UiUserEvent> for UiApp {
                         mouse,
                         keyboard,
                         monitor,
+                        dac,
                         config,
                         daemon_private_bytes,
                         daemon_working_set,
@@ -1023,6 +1086,7 @@ impl ApplicationHandler<UiUserEvent> for UiApp {
                         self.ui_state.apply_mouse_snapshot(*mouse);
                         self.ui_state.apply_keyboard_snapshot(*keyboard);
                         self.ui_state.apply_monitor_snapshot(*monitor);
+                        self.ui_state.apply_dac_snapshot(*dac);
                         self.ui_state.daemon_private_bytes = daemon_private_bytes;
                         self.ui_state.daemon_working_set = daemon_working_set;
                     }
@@ -1034,6 +1098,12 @@ impl ApplicationHandler<UiUserEvent> for UiApp {
                     }
                     IpcEvent::MonitorSnapshot(monitor) => {
                         self.ui_state.apply_monitor_snapshot(*monitor);
+                    }
+                    IpcEvent::DacSnapshot(dac) => {
+                        self.ui_state.apply_dac_snapshot(*dac);
+                    }
+                    IpcEvent::DacBusy(b) => {
+                        self.ui_state.set_dac_busy(b);
                     }
                     IpcEvent::MonitorBusy(b) => {
                         self.ui_state.set_monitor_busy(b);
@@ -1175,6 +1245,8 @@ fn run_ui(device_override: Option<ActiveDevice>, tab_override: Option<String>) {
         },
         move || {
             let _ = proxy_disc.send_event(UiUserEvent::DaemonDisconnected);
+            std::thread::sleep(ORPHAN_EXIT_DELAY);
+            std::process::exit(0);
         },
     );
     let _ = ipc.send(&IpcRequest::GetFullState);

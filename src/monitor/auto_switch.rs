@@ -81,6 +81,13 @@ impl AutoSwitch {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+
+    pub fn profile_removed(&mut self, removed: usize) {
+        self.return_to = self
+            .return_to
+            .filter(|profile| *profile != removed)
+            .map(|profile| profile - usize::from(profile > removed));
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +107,17 @@ mod tests {
             Some(PROFILE_VALORANT)
         );
         assert_eq!(profile_for(["valorant.exe"].into_iter()), None);
+    }
+
+    #[test]
+    fn test_removing_a_profile_keeps_the_way_back_correct() {
+        let game = Some(PROFILE_VALORANT);
+        for (before, removed, expected) in [(3, 2, Some(2)), (2, 2, None), (2, 3, Some(2))] {
+            let mut auto = AutoSwitch::default();
+            assert_eq!(auto.step(game, before, false), game);
+            auto.profile_removed(removed);
+            assert_eq!(auto.step(None, PROFILE_VALORANT, false), expected);
+        }
     }
 
     #[test]

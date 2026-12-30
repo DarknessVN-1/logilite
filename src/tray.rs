@@ -1,3 +1,4 @@
+use crate::dac::store::MAX_PROFILES as MAX_DAC_PROFILES;
 use crate::icon::{render_battery_icon, BatteryIcon};
 use crate::monitor::picture::PROFILE_NAMES as MONITOR_PROFILE_NAMES;
 use crate::mouse::profile::{report_rate_hz, LightforceMode, SurfaceMode, REPORT_RATES_HZ};
@@ -10,11 +11,12 @@ use crate::win32::{
     Shell_NotifyIconW, TrackPopupMenu, TranslateMessage, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVNODES_CHANGED, DIB_RGB_COLORS, GUID, HICON,
     HWND, ICONINFO, LPARAM, LRESULT, MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MSG, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, POINT, RGBQUAD, SM_CXSMICON,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, UINT, WM_APP,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_NULL,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WPARAM,
+    MF_STRING, MSG, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, POINT,
+    RGBQUAD, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, UINT, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE,
+    WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSEXW, WPARAM,
 };
 use parking_lot::Mutex;
 use std::ffi::c_void;
@@ -28,6 +30,11 @@ pub const WM_TRAY_CALLBACK: UINT = WM_APP + 1;
 pub const WM_LOGILITE_WAKE: UINT = WM_APP + 42;
 pub const WM_LOGILITE_UPDATE: UINT = WM_APP + 43;
 pub const WM_LOGILITE_QUIT: UINT = WM_APP + 44;
+pub const WM_LOGILITE_HIDDEN: UINT = WM_APP + 45;
+
+const HIDDEN_NOTICE_TITLE: &str = "LogiLite vẫn đang chạy";
+const HIDDEN_NOTICE_TEXT: &str =
+    "Cửa sổ đã ẩn. Bấm biểu tượng pin ở góc phải thanh taskbar, hoặc bấm vào đây, để mở lại.";
 
 const TIMER_TOPOLOGY_RECONCILE: usize = 1;
 const TIMER_RETRY_TRAY_ADD: usize = 2;
@@ -37,6 +44,7 @@ const DISPLAY_SETTLE_MS: UINT = 2000;
 const CMD_PROFILE_BASE: usize = 1001; // 1001..=1005
 const CMD_KB_PROFILE_BASE: usize = 1100; // 1100..=1103
 const CMD_MONITOR_PROFILE_BASE: usize = 1200;
+const CMD_DAC_PROFILE_BASE: usize = 1300;
 const CMD_RATE_BASE: usize = 2000; // 2000..=2006
 const CMD_SURFACE_BASE: usize = 2500; // 2500=Auto, 2501=On, 2502=Off
 const CMD_LIGHTFORCE_BASE: usize = 2510; // 2510=OpticalOnly, 2511=Hybrid
@@ -57,6 +65,7 @@ pub enum TrayAction {
     SwitchProfile(u8),
     SwitchKeyboardProfile(u8),
     ApplyMonitorProfile(usize),
+    ApplyDacProfile(usize),
     QuickSetPollingRate(u8),
     SetSurfaceMode(SurfaceMode),
     SetLightforceMode(LightforceMode),
@@ -97,6 +106,9 @@ pub struct TrayViewState {
     pub kb_rate_label: String,
     pub monitor_connected: bool,
     pub monitor_active_profile: usize,
+    pub dac_connected: bool,
+    pub dac_active_profile: usize,
+    pub dac_profile_names: Vec<String>,
 }
 
 impl Default for TrayViewState {
@@ -126,6 +138,9 @@ impl Default for TrayViewState {
             kb_rate_label: "8000 Hz".into(),
             monitor_connected: false,
             monitor_active_profile: 0,
+            dac_connected: false,
+            dac_active_profile: 0,
+            dac_profile_names: Vec::new(),
         }
     }
 }
@@ -197,6 +212,15 @@ impl TrayController {
         if raw != 0 {
             unsafe {
                 PostMessageW(raw as HWND, WM_LOGILITE_UPDATE, 0, 0);
+            }
+        }
+    }
+
+    pub fn notify_hidden(&self) {
+        let raw = self.hwnd_atomic.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                PostMessageW(raw as HWND, WM_LOGILITE_HIDDEN, 0, 0);
             }
         }
     }
@@ -361,6 +385,12 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             0
         }
+        WM_LOGILITE_HIDDEN => {
+            if !ctx_ptr.is_null() && (*ctx_ptr).icon_added {
+                show_hidden_notice(hwnd);
+            }
+            0
+        }
         WM_CLOSE => {
             if !ctx_ptr.is_null() {
                 ((*ctx_ptr).on_action)(TrayAction::Quit);
@@ -416,7 +446,7 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TRAY_CALLBACK => {
             let ev = (l_param & 0xFFFF) as UINT;
             if !ctx_ptr.is_null() {
-                if ev == WM_LBUTTONUP {
+                if ev == WM_LBUTTONUP || ev == NIN_BALLOONUSERCLICK {
                     ((*ctx_ptr).on_action)(TrayAction::ShowWindow);
                 } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                     show_context_menu(hwnd, &*ctx_ptr);
@@ -437,6 +467,32 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, w_param, l_param),
     }
+}
+
+fn copy_wide(target: &mut [u16], text: &str) {
+    let room = target.len().saturating_sub(1);
+    let mut used = 0;
+    for ch in text.chars() {
+        let mut units = [0; 2];
+        let encoded = ch.encode_utf16(&mut units);
+        if used + encoded.len() > room {
+            break;
+        }
+        target[used..used + encoded.len()].copy_from_slice(encoded);
+        used += encoded.len();
+    }
+    target[used..].fill(0);
+}
+
+unsafe fn show_hidden_notice(hwnd: HWND) {
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hwnd = hwnd;
+    nid.u_id = 1;
+    nid.u_flags = NIF_INFO;
+    copy_wide(&mut nid.sz_info_title, HIDDEN_NOTICE_TITLE);
+    copy_wide(&mut nid.sz_info, HIDDEN_NOTICE_TEXT);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
 unsafe fn remove_tray_icon(hwnd: HWND, ctx: &mut TrayWindowCtx) {
@@ -503,11 +559,7 @@ unsafe fn refresh_tray_icon(hwnd: HWND, ctx: &mut TrayWindowCtx) {
     nid.h_icon = active_icon;
     nid.guid_item = GUID::default();
 
-    let wide_tip: Vec<u16> = tip.encode_utf16().take(127).collect();
-    for (i, &c) in wide_tip.iter().enumerate() {
-        nid.sz_tip[i] = c;
-    }
-    nid.sz_tip[wide_tip.len()] = 0;
+    copy_wide(&mut nid.sz_tip, &tip);
 
     let cmd = if ctx.icon_added { NIM_MODIFY } else { NIM_ADD };
     if Shell_NotifyIconW(cmd, &nid) != 0 {
@@ -671,6 +723,23 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
         }
     }
 
+    if snap.dac_connected {
+        let dac_sub = CreatePopupMenu();
+        if !dac_sub.is_null() {
+            for (idx, name) in snap.dac_profile_names.iter().enumerate() {
+                let w = win32::to_wide_null(&name.replace('&', "&&"));
+                let flags = if idx == snap.dac_active_profile {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                AppendMenuW(dac_sub, flags, CMD_DAC_PROFILE_BASE + idx, w.as_ptr());
+            }
+            let lbl = win32::to_wide_null("EQ tai nghe");
+            AppendMenuW(hmenu, MF_POPUP, dac_sub as usize, lbl.as_ptr());
+        }
+    }
+
     if snap.connected && (snap.supported_rate_mask & 0x7F) != 0 {
         let rate_sub = CreatePopupMenu();
         if !rate_sub.is_null() {
@@ -786,6 +855,8 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayWindowCtx) {
         (ctx.on_action)(TrayAction::ApplyMonitorProfile(
             cmd - CMD_MONITOR_PROFILE_BASE,
         ));
+    } else if (CMD_DAC_PROFILE_BASE..CMD_DAC_PROFILE_BASE + MAX_DAC_PROFILES).contains(&cmd) {
+        (ctx.on_action)(TrayAction::ApplyDacProfile(cmd - CMD_DAC_PROFILE_BASE));
     } else if (CMD_RATE_BASE..CMD_RATE_BASE + 7).contains(&cmd) {
         let rate_idx = (cmd - CMD_RATE_BASE) as u8;
         (ctx.on_action)(TrayAction::QuickSetPollingRate(rate_idx));
@@ -897,6 +968,23 @@ unsafe fn create_hicon(rgba: &[u8], size: i32) -> HICON {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_copy_wide_keeps_terminator_and_whole_characters() {
+        let mut target = [0xFFFF; 4];
+        copy_wide(&mut target, "ab🎮");
+        assert_eq!(target, [u16::from(b'a'), u16::from(b'b'), 0, 0]);
+        copy_wide(&mut target, "abcdef");
+        assert_eq!(target[3], 0);
+        copy_wide(&mut target, "");
+        assert_eq!(target, [0; 4]);
+    }
+
+    #[test]
+    fn test_hidden_notice_fits_the_windows_limits() {
+        assert!(HIDDEN_NOTICE_TITLE.encode_utf16().count() < 64);
+        assert!(HIDDEN_NOTICE_TEXT.encode_utf16().count() < 256);
+    }
 
     #[test]
     fn test_create_hicon_at_every_taskbar_size() {

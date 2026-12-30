@@ -417,7 +417,7 @@ pub mod fake {
 mod tests {
     use super::fake::FakeMonitor;
     use super::*;
-    use crate::monitor::picture::{PRESET_FPS, PRESET_SCENERY, PRESET_SRGB};
+    use crate::monitor::picture::{PRESET_CINEMA, PRESET_FPS, PRESET_SCENERY, PRESET_SRGB};
 
     fn apply(bus: &mut FakeMonitor, target: &PictureState) -> Result<(), String> {
         let current = enter_preset(bus, target.preset)?;
@@ -428,7 +428,16 @@ mod tests {
     fn test_apply_picture_survives_leaving_and_returning_to_the_preset() {
         let mut bus = FakeMonitor::default();
         let before = read_picture(&mut bus).unwrap();
-        for target in [PictureState::valorant(), PictureState::movie()] {
+        for (preset, picture) in [
+            (PRESET_FPS, PictureState::valorant(&PictureState::default())),
+            (PRESET_CINEMA, PictureState::movie(&PictureState::default())),
+        ] {
+            let target = PictureState {
+                preset,
+                rgb_gain: [93, 97, 100],
+                saturation: 65,
+                ..picture
+            };
             apply(&mut bus, &target).unwrap();
             let target = PictureState {
                 tone: SoftTone::NEUTRAL,
@@ -444,9 +453,9 @@ mod tests {
     #[test]
     fn test_applying_the_same_picture_twice_writes_nothing() {
         let mut bus = FakeMonitor::default();
-        apply(&mut bus, &PictureState::valorant()).unwrap();
+        apply(&mut bus, &PictureState::valorant(&PictureState::default())).unwrap();
         bus.writes.clear();
-        apply(&mut bus, &PictureState::valorant()).unwrap();
+        apply(&mut bus, &PictureState::valorant(&PictureState::default())).unwrap();
         assert!(bus.writes.is_empty());
     }
 
@@ -480,8 +489,9 @@ mod tests {
         assert_eq!(enter_preset(&mut bus, PRESET_SRGB).unwrap(), srgb);
 
         let movie = PictureState {
+            preset: PRESET_CINEMA,
             tone: SoftTone::NEUTRAL,
-            ..PictureState::movie()
+            ..PictureState::movie(&PictureState::default())
         };
         apply(&mut bus, &movie).unwrap();
         for setting in [MonitorSetting::RedGain(70), MonitorSetting::BlueGain(80)] {
@@ -505,7 +515,15 @@ mod tests {
             reject: Some(VCP_SATURATION),
             ..Default::default()
         };
-        let err = apply(&mut bus, &PictureState::valorant()).unwrap_err();
+        let err = apply(
+            &mut bus,
+            &PictureState {
+                saturation: 65,
+                shadow_boost: 1,
+                ..PictureState::valorant(&PictureState::default())
+            },
+        )
+        .unwrap_err();
         assert!(err.contains("Độ bão hòa"));
         let got = read_picture(&mut bus).unwrap();
         assert_eq!(got.saturation, 50);
